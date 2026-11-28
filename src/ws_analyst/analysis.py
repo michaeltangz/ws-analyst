@@ -595,21 +595,50 @@ def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def reviewer_prompt(brief_text: str, evidence_manifest: dict[str, Any], review_attempt: int) -> str:
-    return f'''Review this weekly competitive brief against the evidence manifest. Review attempt {review_attempt}.
+def extract_writer_owned_review_text(brief_text: str) -> str:
+    """Extract only Writer-owned prose for evidence review.
 
-Your job is evidentiary review, not copy-editing. Check whether prose claims and recommendations are supported by, or contradict, the manifest. The deterministic tables and numbers were rendered directly from the same analysis and separately validated; do not invent formatting nitpicks. If you believe deterministic data itself is wrong, mark the failure writer_fixable=false.
+    Deterministic tables, links, counts, and evidence rows are validated separately;
+    sending them to the Reviewer wastes input tokens and encourages format nitpicks.
+    """
+    summary_match = re.search(
+        r'^##\s+1\.\s+What competitors are pushing\s*\n\n(.*?)\n\nAll prices in this section',
+        brief_text,
+        re.I | re.M | re.S,
+    )
+    recommendations_match = re.search(
+        r'^##\s+5\.\s+Recommendations\s*\n\n(.*?)(?=^##\s+6\.\s+Evidence appendix)',
+        brief_text,
+        re.I | re.M | re.S,
+    )
+    if not summary_match or not recommendations_match:
+        raise ValueError('could not extract writer-owned prose sections from validated brief')
+    summary = summary_match.group(1).strip()
+    recommendations = recommendations_match.group(1).strip()
+    if not summary or not recommendations:
+        raise ValueError('writer-owned prose sections are empty')
+    return f'SUMMARY PROSE:\n{summary}\n\nRECOMMENDATIONS PROSE:\n{recommendations}'
+
+
+def reviewer_prompt(review_text: str, evidence_manifest: dict[str, Any], review_attempt: int) -> str:
+    return f'''Review the Writer-owned prose claims against the evidence manifest. Review attempt {review_attempt}.
+
+The deterministic tables, prices, percentages, counts, links, gap rows, and evidence appendix are intentionally omitted: they were rendered directly from the analysis and separately validated. Review only whether the summary prose and recommendations are supported by, or contradict, the manifest. Do not report omitted deterministic material as a failure.
 
 Rules:
 - status must be "pass" only when there are no failures.
 - status "fail" requires at least one specific failure.
+- Report at most five material failures; keep every failure concise.
 - A failure is writer-fixable only when the Writer can correct prose/recommendations without changing deterministic data.
-- Do not penalize the brief for saying discounts are unverified; the evidence policy confirms that GST-inclusive/exclusive representations are not discounts.
+- Do not penalize the prose for saying discounts are unverified; the evidence policy confirms that GST-inclusive/exclusive representations are not discounts.
 - Do not demand trends or hit-rate claims; insufficient weekly history means those must remain unavailable/low confidence.
 - Count the material prose/factual claims you checked in claims_checked.
+- Fail only material contradictions or unsupported factual claims, not synonym choice or incomplete examples.
+- Lists introduced with words such as "including" or "such as" are illustrative; do not fail them solely for omitting another item.
+- Possible gaps may accurately be described as unresolved, unverified, or requiring further search; do not treat those as confirmed gaps unless the prose does.
 
-BRIEF MARKDOWN:
-{brief_text[:28000]}
+WRITER-OWNED PROSE:
+{review_text[:12000]}
 
 EVIDENCE MANIFEST:
 {json.dumps(evidence_manifest, ensure_ascii=False)[:22000]}
@@ -634,10 +663,11 @@ def review_brief(
     review_attempt: int,
 ) -> tuple[ReviewResult, float | None, dict[str, int]]:
     manifest = build_evidence_manifest(analysis)
+    review_text = extract_writer_owned_review_text(brief_text)
     reviewer_input = ReviewerInput(
         run_id=run_id,
         review_attempt=review_attempt,
-        brief_markdown=brief_text,
+        review_text=review_text,
         evidence_manifest=manifest,
     )
     output, usage, cost, _input_ref, _output_ref = run_structured_agent(
@@ -650,11 +680,11 @@ def review_brief(
         input_payload=reviewer_input.model_dump(mode='json'),
         output_type=ReviewResult,
         system_prompt='You are a strict evidence reviewer for competitive-analysis briefs. Return only the structured output requested.',
-        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt),
+        user_prompt=reviewer_prompt(review_text, manifest, review_attempt),
         model_settings={
-            'max_tokens': 8000,
+            'max_tokens': 4000,
             'temperature': 0.0,
-            'openai_reasoning_effort': 'low',
+            'openai_reasoning_effort': 'none',
             'extra_body': {'usage': {'include': True}},
         },
         env=env,
@@ -795,6 +825,14 @@ def generate_writer_prose(
     raise RuntimeError('weekly brief prose failed validation: ' + '; '.join(errors))
 
 
+def stamp_unreviewed_brief(text: str, reason: str) -> str:
+    marker = f'> **UNREVIEWED: reviewer error** — {reason.strip()}'
+    title = '# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax'
+    if text.startswith(title):
+        return text.replace(title, title + '\n\n' + marker, 1)
+    return marker + '\n\n' + text
+
+
 def write_validated_brief(
     con: sqlite3.Connection,
     run_id: int,
@@ -804,6 +842,7 @@ def write_validated_brief(
     data_dir: Path,
     cost_usd: float,
     record_report: bool = True,
+    unreviewed_reason: str | None = None,
 ) -> tuple[str, str]:
     text = render_deterministic_brief(analysis, prose)
     errors = validate_brief_format(text) + validate_brief_content(text, analysis)
@@ -817,6 +856,8 @@ def write_validated_brief(
                         (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', cost_usd, utc_now()))
             con.commit()
         raise RuntimeError('weekly brief failed format validation: ' + '; '.join(errors))
+    if unreviewed_reason:
+        text = stamp_unreviewed_brief(text, unreviewed_reason)
     final_path = path / 'weekly_brief.md'
     final_path.write_text(text, encoding='utf-8')
     if record_report:

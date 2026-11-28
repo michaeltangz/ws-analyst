@@ -1,7 +1,7 @@
 import unittest
 
 from ws_analyst.agent_contracts import ReviewResult
-from ws_analyst.analysis import validate_review_output
+from ws_analyst.analysis import extract_writer_owned_review_text, stamp_unreviewed_brief, validate_review_output
 from ws_analyst.orchestrator import deterministic_comparison_text, invariant_counts
 
 
@@ -43,6 +43,41 @@ appendix
         self.assertIn('appendix', comparable)
         self.assertNotIn('writer summary prose', comparable)
         self.assertNotIn('writer prose', comparable)
+
+
+    def test_writer_owned_review_text_excludes_deterministic_brief_content(self):
+        text = '''# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax
+
+## 1. What competitors are pushing
+
+Writer summary claim.
+
+All prices in this section are GST-inclusive.
+
+| Product | Price |
+|---|---:|
+
+## 5. Recommendations
+
+1. **Manager suggestion —** Review clips.
+
+## 6. Evidence appendix
+
+appendix
+'''
+        extracted = extract_writer_owned_review_text(text)
+        self.assertIn('Writer summary claim.', extracted)
+        self.assertIn('Review clips.', extracted)
+        self.assertNotIn('| Product | Price |', extracted)
+        self.assertNotIn('Evidence appendix', extracted)
+
+    def test_unreviewed_stamp_is_exact_and_prominent(self):
+        stamped = stamp_unreviewed_brief(
+            '# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax\n\nbody',
+            'UnexpectedModelBehavior: token limit',
+        )
+        self.assertIn('**UNREVIEWED: reviewer error**', stamped.splitlines()[2])
+        self.assertIn('UnexpectedModelBehavior: token limit', stamped)
 
     def test_fail_status_requires_failure_details(self):
         with self.assertRaises(ValueError):
@@ -122,5 +157,69 @@ class ReviewerFailureLoopTests(unittest.TestCase):
             self.assertEqual(len(writer_calls), 2, 'Writer must get exactly one reviewer-triggered retry')
             self.assertEqual(len(review_calls), 2)
             self.assertTrue(writer_calls[1], 'second Writer call must receive reviewer feedback')
+        finally:
+            con.close(); Path(tmp.name).unlink(missing_ok=True)
+
+class ReviewerMalfunctionTests(unittest.TestCase):
+    def test_reviewer_error_degrades_run_and_requests_unreviewed_stamp(self):
+        import tempfile
+        from unittest.mock import patch
+        from pathlib import Path
+        from ws_analyst.analysis import BriefProse
+        from ws_analyst.db import connect, create_run, init_db
+        from ws_analyst.analysis import ensure_schema
+        import ws_analyst.orchestrator as orch
+
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        con = connect(Path(tmp.name)); init_db(con)
+        ensure_schema(con)
+        run_id = create_run(con, 'reviewer malfunction test')
+        analysis = {
+            'run_id': run_id, 'accepted': 5,
+            'needs_checking': [1, 2, 3], 'gaps_confirmed': [1] * 5,
+            'gaps_possible': [1] * 10, 'different_material_alternatives': [1] * 2,
+            'promotion_pushes': [1] * 25,
+        }
+        prose = BriefProse(
+            summary='Qualitatively supported summary.',
+            recommendations=['check clips', 'check boards', 'check gaps'],
+        )
+        writer_calls = []
+        write_calls = []
+
+        def fake_writer(*args, **kwargs):
+            writer_calls.append(kwargs)
+            return prose, 0.0, {'input': 1, 'output': 1}
+
+        def fake_write(*args, **kwargs):
+            write_calls.append(kwargs)
+            return '/tmp/unreviewed-brief.md', prose.summary
+
+        def broken_review(*args, **kwargs):
+            raise RuntimeError('model token limit exceeded before any response was generated')
+
+        env = {'OPENROUTER_MODEL': 'test-model'}
+        try:
+            with patch.object(orch, 'connect', return_value=con), \
+                 patch.object(orch, 'load_environment', return_value=env), \
+                 patch.object(orch, 'configure_monitoring', lambda: None), \
+                 patch.object(orch, 'analyze', return_value=analysis), \
+                 patch.object(orch, 'generate_writer_prose', side_effect=fake_writer), \
+                 patch.object(orch, 'write_validated_brief', side_effect=fake_write), \
+                 patch.object(orch, 'review_brief', side_effect=broken_review):
+                result = orch.run_dev_replay(run_id)
+            self.assertEqual(result.status, 'degraded')
+            self.assertEqual(result.failed_step, 'reviewer_attempt_1')
+            self.assertTrue(result.failure_class.startswith('reviewer_malfunction:'))
+            self.assertEqual(len(writer_calls), 1, 'reviewer malfunction must not trigger a Writer retry')
+            self.assertEqual(len(write_calls), 2, 'brief should be rewritten once with the unreviewed stamp')
+            self.assertIn('RuntimeError', write_calls[-1].get('unreviewed_reason') or '')
+            self.assertIn('token limit', write_calls[-1].get('unreviewed_reason') or '')
+            self.assertIn('unreviewed_reason', write_calls[-1])
+            report_status = con.execute(
+                'SELECT status FROM reports WHERE run_id=? ORDER BY id DESC LIMIT 1', (run_id,)
+            ).fetchone()[0]
+            self.assertEqual(report_status, 'degraded_unreviewed')
         finally:
             con.close(); Path(tmp.name).unlink(missing_ok=True)

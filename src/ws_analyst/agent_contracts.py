@@ -32,7 +32,7 @@ class ExtractorInput(BaseModel):
 class ReviewerInput(BaseModel):
     run_id: int
     review_attempt: int
-    brief_markdown: str
+    review_text: str
     evidence_manifest: dict[str, Any]
 
 
@@ -54,6 +54,8 @@ class ReviewResult(BaseModel):
     def fail_requires_failure_details(self):
         if self.status == 'fail' and not self.failures:
             raise ValueError('review status fail requires at least one failure')
+        if self.status == 'pass' and self.failures:
+            raise ValueError('review status pass cannot include failures')
         return self
 
 

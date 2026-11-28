@@ -143,10 +143,25 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
             completed.append(f'deterministic_render_validate_round_{review_round}')
 
             current_step = f'reviewer_attempt_{review_round}'
-            review, review_cost, review_usage = review_brief(
-                con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
-            )
             review_attempts = review_round
+            try:
+                review, review_cost, review_usage = review_brief(
+                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
+                )
+            except Exception as exc:
+                # A reviewer/model malfunction is not evidence that the brief is wrong.
+                # Preserve the deterministically valid brief, stamp it clearly, and mark
+                # the run degraded instead of discarding otherwise successful work.
+                failure_step = current_step
+                failure_class = f'reviewer_malfunction:{type(exc).__name__}'
+                details[f'reviewer_attempt_{review_round}_error'] = str(exc)[:1000]
+                final_status = 'degraded'
+                reason = f'{type(exc).__name__}: {str(exc)[:240]}'
+                brief_path, brief_text = write_validated_brief(
+                    con, run_id, analysis, prose, env, DATA_DIR, total_cost,
+                    record_report=False, unreviewed_reason=reason,
+                )
+                break
             total_cost += float(review_cost or 0.0)
             add_usage(totals, review_usage)
             completed.append(f'reviewer_attempt_{review_round}')
@@ -167,7 +182,10 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
             failure_class = failure_class or 'review_failed'
 
         if brief_path and review_attempts:
-            report_status = 'completed' if final_status == 'completed' else 'failed_review'
+            report_status = {
+                'completed': 'completed',
+                'degraded': 'degraded_unreviewed',
+            }.get(final_status, 'failed_review')
             con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
                         (run_id, 'weekly_brief', brief_path, env['OPENROUTER_MODEL'], report_status, total_cost, utc_now()))
             con.commit()
@@ -234,9 +252,10 @@ def format_run_notification(con, run_id: int, result: WeeklyRunResult) -> str:
     counts = dict(con.execute('select status,count(*) from product_matches where run_id=? group by status', (run_id,)).fetchall())
     gap_counts = dict(con.execute("select kind,count(*) from findings where run_id=? and kind like '%gap%' group by kind", (run_id,)).fetchall())
     cost = con.execute('select sum(cost_usd) from agent_steps where run_id=?', (run_id,)).fetchone()[0] or 0.0
-    if result.status == 'completed':
+    if result.status in {'completed', 'degraded'}:
+        state = 'completed' if result.status == 'completed' else 'completed UNREVIEWED (reviewer error)'
         return (
-            f"WS weekly brief completed. Run {run_id}: accepted {counts.get('auto_matched', 0)}, "
+            f"WS weekly brief {state}. Run {run_id}: accepted {counts.get('auto_matched', 0)}, "
             f"needs checking {counts.get('manual_review', 0)}, confirmed gaps {gap_counts.get('confirmed_assortment_gap', 0)}. "
             f"Brief: {result.brief_artifact_ref or 'unavailable'}. Cost: ${float(cost):.6f}"
         )
@@ -327,7 +346,7 @@ def run_fresh_or_scheduled(mode: str, notify: bool = False) -> WeeklyRunResult:
 
     details = {'run_id': run_id, 'mode': mode, 'single_run': True, 'steps': outputs, 'result': result.model_dump(mode='json')}
     ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'orchestrator' / 'fresh_result.json', details)
-    finish_run(con, run_id, 'completed' if result.status == 'completed' else 'failed', f'result_ref={ref}')
+    finish_run(con, run_id, result.status, f'result_ref={ref}')
     if notify:
         print(format_run_notification(con, run_id, result))
     else:
@@ -344,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.mode in {'fresh', 'scheduled'}:
         result = run_fresh_or_scheduled(args.mode, notify=args.notify)
-        return 0 if result.status == 'completed' else 1
+        return 0 if result.status in {'completed', 'degraded'} else 1
     if args.mode == 'dev-live-llm':
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'judge_stability_check.py'
         cmd = [
@@ -361,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         return completed.returncode
     result = run_dev_replay(args.run_id)
     print(result.model_dump_json(indent=2))
-    return 0 if result.status == 'completed' else 1
+    return 0 if result.status in {'completed', 'degraded'} else 1
 
 
 if __name__ == '__main__':
