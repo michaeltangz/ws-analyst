@@ -9,7 +9,9 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .db import insert_page_visit
-from .politeness import RateLimiter, block_reason, fetch_robots, pipeline_user_agent
+from .agent_contracts import BlockPolicyInput
+from .policy import deterministic_block_policy
+from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
 
 
 def slugify(text: str) -> str:
@@ -101,8 +103,9 @@ def collect_retailer_pages(
                     except Exception:
                         pass
 
-                reason = block_reason(status, title, html)
-                blocked = reason is not None
+                block = deterministic_block_policy(BlockPolicyInput(retailer_key=retailer_key, status=status, title=title, html=html, error=error or ''))
+                reason = block.reason
+                blocked = block.hard_stop
                 if reason and not error:
                     error = reason
                 visit_id = insert_page_visit(

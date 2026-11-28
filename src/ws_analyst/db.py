@@ -75,6 +75,24 @@ def init_db(con: sqlite3.Connection) -> None:
             cost_usd REAL,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS agent_steps (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER REFERENCES runs(id),
+            agent TEXT NOT NULL,
+            step_key TEXT NOT NULL,
+            attempt INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            input_ref TEXT,
+            output_ref TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            cost_usd REAL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            error_class TEXT
+        );
         """
     )
     con.commit()
@@ -554,6 +572,36 @@ def init_search_schema(con: sqlite3.Connection) -> None:
     )
     _repair_products_old_foreign_keys(con)
     con.commit()
+
+
+def insert_agent_step(
+    con: sqlite3.Connection,
+    run_id: int,
+    agent: str,
+    step_key: str,
+    attempt: int,
+    status: str,
+    input_ref: str | None,
+    output_ref: str | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    reasoning_tokens: int | None,
+    cost_usd: float | None,
+    started_at: str,
+    finished_at: str,
+    error_class: str | None = None,
+) -> int:
+    cur = con.execute(
+        """
+        INSERT INTO agent_steps(
+            run_id, agent, step_key, attempt, status, input_ref, output_ref,
+            input_tokens, output_tokens, reasoning_tokens, cost_usd, started_at, finished_at, error_class
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (run_id, agent, step_key, attempt, status, input_ref, output_ref, input_tokens, output_tokens, reasoning_tokens, cost_usd, started_at, finished_at, error_class),
+    )
+    con.commit()
+    return int(cur.lastrowid)
 
 
 def insert_extraction_reject(

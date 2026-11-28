@@ -6,11 +6,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from openai import OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
-from .db import insert_extraction_reject, insert_llm_call
-from .extraction import parse_model_json, response_text, usage_and_price
+from .db import insert_extraction_reject
+from .agent_contracts import MatcherInput
+from .agent_runtime import run_structured_agent
 from .matching import parse_quantity, unit_price
 
 
@@ -190,41 +190,48 @@ def judge_candidates(
     competitors = competitor_payload(comp)
     candidates = [candidate_payload(row, evidence_chars) for row in candidate_rows]
     candidate_ids = {int(row['id']) for row in candidate_rows}
-    schema = JudgeResult.model_json_schema()
-    client = OpenAI(base_url=env['OPENROUTER_BASE_URL'], api_key=env['OPENROUTER_API_KEY'], timeout=180)
     raw_dir = data_dir / 'llm_raw' / f'run_{run_id}'
     raw_dir.mkdir(parents=True, exist_ok=True)
+    artifact_root = data_dir / 'agent_runs' / f'run_{run_id}' / 'matcher'
     retry_error = None
     last_error = None
     for attempt in (1, 2):
         prompt = judge_prompt(competitors, candidates, retry_error)
+        matcher_input = MatcherInput(run_id=run_id, competitor=competitors, candidates=candidates, retry_error=retry_error)
+        raw_path = raw_dir / f'judge_product_{int(comp["id"])}_attempt_{attempt}.txt'
         try:
-            response = client.chat.completions.create(
-                model=env['OPENROUTER_MODEL'],
-                messages=[
-                    {'role': 'system', 'content': 'You judge retail product equivalence conservatively. Return JSON only.'},
-                    {'role': 'user', 'content': prompt},
-                ],
-                response_format={'type': 'json_schema', 'json_schema': {'name': 'product_equivalence_judgment', 'schema': schema, 'strict': False}},
-                max_tokens=int(judge_cfg.get('max_tokens', 6000)),
-                temperature=0.0,
-                reasoning_effort=judge_cfg.get('reasoning_effort', 'medium'),
-                extra_body={'usage': {'include': True}},
+            output, _usage, _cost, _input_ref, _output_ref = run_structured_agent(
+                con,
+                run_id=run_id,
+                agent_name='matcher',
+                step_key=f'product_{int(comp["id"])}_attempt_{attempt}',
+                purpose=f'llm_judge:product_{int(comp["id"])}:attempt_{attempt}',
+                input_model=matcher_input,
+                input_payload=matcher_input.model_dump(mode='json'),
+                output_type=JudgeResult,
+                system_prompt='You judge retail product equivalence conservatively. Return only the structured output requested.',
+                user_prompt=prompt,
+                model_settings={
+                    'max_tokens': int(judge_cfg.get('max_tokens', 6000)),
+                    'temperature': 0.0,
+                    'openai_reasoning_effort': judge_cfg.get('reasoning_effort', 'medium'),
+                    'extra_body': {'usage': {'include': True}},
+                },
+                env=env,
+                artifact_root=artifact_root,
+                timeout=180,
+                attempt=attempt,
             )
         except Exception as e:
             last_error = f'model_call:{type(e).__name__}:{str(e)[:500]}'
-            insert_extraction_reject(con, run_id, retailer_id, comp['product_url'] or comp['name'], 'llm_judge_model_call', last_error)
+            retry_error = str(e)[:1500]
+            insert_extraction_reject(con, run_id, retailer_id, comp['product_url'] or comp['name'], f'llm_judge_model_call_attempt_{attempt}', last_error)
             continue
-        usage, cost = usage_and_price(response, env['OPENROUTER_MODEL'])
-        insert_llm_call(con, run_id, f'llm_judge:product_{int(comp["id"])}:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
-        text = response_text(response)
-        raw_path = raw_dir / f'judge_product_{int(comp["id"])}_attempt_{attempt}.txt'
-        raw_path.write_text(text, encoding='utf-8')
+        raw_path.write_text(json.dumps(output.model_dump(mode='json'), ensure_ascii=False), encoding='utf-8')
         try:
-            parsed = parse_model_json(text)
-            result = validate_judge_result(parsed, candidate_ids)
+            result = validate_judge_result(output.model_dump(mode='json'), candidate_ids)
             return {'result': result, 'error': None, 'response_path': str(raw_path), 'attempt': attempt}
-        except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as e:
+        except (ValidationError, TypeError, ValueError) as e:
             retry_error = str(e)[:1500]
             last_error = f'validation:{str(e)[:500]}'
             insert_extraction_reject(

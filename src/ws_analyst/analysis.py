@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from openai import OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
-from .db import insert_llm_call, utc_now
-from .extraction import parse_model_json, response_text, usage_and_price
+from .db import utc_now
+from .agent_contracts import WriterInput
+from .agent_runtime import run_structured_agent
 
 NZ_TZ = ZoneInfo('Pacific/Auckland')
 PREPARED_BY = 'AI Competitor Analyst (draft for manager review)'
@@ -582,7 +582,6 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
 
 def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: dict[str, str], data_dir: Path) -> tuple[str, float | None, dict[str, int]]:
     """Generate a brief with deterministic tables/numbers and LLM-written prose only."""
-    client = OpenAI(base_url=env['OPENROUTER_BASE_URL'], api_key=env['OPENROUTER_API_KEY'], timeout=180)
     usage_total = {'input': 0, 'output': 0, 'cache_read': 0, 'cache_write': 0, 'reasoning': 0, 'requests': 0}
     total_cost = 0.0
     prose: BriefProse | None = None
@@ -590,34 +589,43 @@ def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: d
     raw_text = ''
     raw_dir = Path(data_dir) / 'llm_raw' / f'run_{run_id}'
     raw_dir.mkdir(parents=True, exist_ok=True)
+    artifact_root = Path(data_dir) / 'agent_runs' / f'run_{run_id}' / 'writer'
 
     for attempt in (1, 2):
         prompt = writer_prose_prompt(analysis, errors or None)
-        resp = client.chat.completions.create(
-            model=env['OPENROUTER_MODEL'],
-            messages=[
-                {'role': 'system', 'content': 'You write concise competitive-analysis prose. Return JSON only.'},
-                {'role': 'user', 'content': prompt},
-            ],
-            response_format={'type': 'json_object'},
-            max_tokens=1800,
-            temperature=.2,
-            reasoning_effort='none',
-            extra_body={'usage': {'include': True}},
-        )
-        usage, cost = usage_and_price(resp, env['OPENROUTER_MODEL'])
-        insert_llm_call(con, run_id, f'weekly_brief_prose:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
+        writer_input = WriterInput(run_id=run_id, analysis=analysis, retry_errors=errors)
+        try:
+            output, usage, cost, _input_ref, _output_ref = run_structured_agent(
+                con,
+                run_id=run_id,
+                agent_name='writer',
+                step_key=f'brief_attempt_{attempt}',
+                purpose=f'weekly_brief_prose:attempt_{attempt}',
+                input_model=writer_input,
+                input_payload=writer_input.model_dump(mode='json'),
+                output_type=BriefProse,
+                system_prompt='You write concise competitive-analysis prose. Return only the structured output requested.',
+                user_prompt=prompt,
+                model_settings={
+                    'max_tokens': 1800,
+                    'temperature': .2,
+                    'openai_reasoning_effort': 'none',
+                    'extra_body': {'usage': {'include': True}},
+                },
+                env=env,
+                artifact_root=artifact_root,
+                timeout=180,
+                attempt=attempt,
+            )
+        except Exception as exc:
+            errors = [f'writer structured output failed: {type(exc).__name__}: {str(exc)[:300]}']
+            continue
         for key in usage_total:
             usage_total[key] += int(usage.get(key) or 0)
         total_cost += float(cost or 0.0)
-        raw_text = response_text(resp)
+        raw_text = json.dumps(output.model_dump(mode='json'), ensure_ascii=False)
         (raw_dir / f'weekly_brief_prose_attempt_{attempt}.txt').write_text(raw_text, encoding='utf-8')
-        try:
-            payload = parse_model_json(raw_text)
-        except Exception as exc:
-            errors = [f'writer prose was not valid JSON: {str(exc)[:300]}']
-            continue
-        prose, errors = validate_writer_prose_payload(payload)
+        prose, errors = validate_writer_prose_payload(output.model_dump(mode='json'))
         if prose is not None:
             break
 

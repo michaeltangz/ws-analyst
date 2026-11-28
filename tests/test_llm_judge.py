@@ -3,30 +3,31 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.db import connect, create_run, init_db, upsert_product, upsert_retailers
+from ws_analyst.db import connect, create_run, init_db, insert_agent_step, insert_llm_call, upsert_product, upsert_retailers, utc_now
 from ws_analyst.evaluation import evaluate_ground_truth
 from ws_analyst.llm_judge import JudgeResult, KeyDifferences, accessory_guardrail_reason, validate_judge_result
 from ws_analyst.matching import run_matching
 
 
-def fake_response(payload: dict, reasoning_tokens: int = 321):
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-        usage=SimpleNamespace(
-            prompt_tokens=1000,
-            completion_tokens=200,
-            prompt_tokens_details=SimpleNamespace(cached_tokens=0, cache_write_tokens=0),
-            completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
-            model_extra={},
-            cost=0.001,
-        ),
-    )
-
+def fake_structured_agent(payload: dict, reasoning_tokens: int = 321):
+    def fake(con, **kwargs):
+        output = JudgeResult.model_validate(payload)
+        usage = {'input': 1000, 'output': 200, 'cache_read': 0, 'cache_write': 0, 'reasoning': reasoning_tokens, 'requests': 1}
+        cost = 0.001
+        now = utc_now()
+        run_id = kwargs['run_id']
+        insert_llm_call(con, run_id, kwargs['purpose'], 'deepseek/deepseek-v4.1-flash', usage, cost)
+        insert_agent_step(
+            con, run_id, kwargs['agent_name'], kwargs['step_key'], 1, 'completed',
+            'test-input-ref', 'test-output-ref', usage['input'], usage['output'], usage['reasoning'], cost,
+            now, now, None,
+        )
+        return output, usage, cost, 'test-input-ref', 'test-output-ref'
+    return fake
 
 class LlmJudgeTests(unittest.TestCase):
     def test_validation_rejects_inconsistent_or_unknown_candidate(self):
@@ -106,14 +107,13 @@ class LlmJudgeTests(unittest.TestCase):
                 'confidence': 0.9,
                 'reason': 'Same kind of packaging tape with matching dimensions.',
             }
-            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: fake_response(payload))))
             env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'deepseek/deepseek-v4.1-flash'}
             config = {
                 'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
                 'llm_judge': {'max_candidates_per_product': 3, 'max_tokens': 6000, 'reasoning_effort': 'medium', 'evidence_chars': 900},
             }
             run_id = create_run(con, notes='test')
-            with patch('ws_analyst.llm_judge.OpenAI', return_value=fake_client):
+            with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_structured_agent(payload)):
                 summary = run_matching(
                     con, run_id, ids['officemax'], ids['warehousestationery'], config,
                     ws_product_ids={wrong_id, right_id}, env=env, data_dir=Path(tmp.name).parent,
@@ -167,14 +167,13 @@ class LlmJudgeTests(unittest.TestCase):
                 'confidence': 0.95,
                 'reason': 'No candidate is a memo cube refill.',
             }
-            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: fake_response(payload, reasoning_tokens=10))))
             env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'deepseek/deepseek-v4.1-flash'}
             config = {
                 'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
                 'llm_judge': {'max_candidates_per_product': 3, 'max_tokens': 6000, 'reasoning_effort': 'medium', 'evidence_chars': 900},
             }
             run_id = create_run(con, notes='test')
-            with patch('ws_analyst.llm_judge.OpenAI', return_value=fake_client):
+            with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_structured_agent(payload, reasoning_tokens=10)):
                 run_matching(
                     con, run_id, ids['officemax'], ids['warehousestationery'], config,
                     env=env, data_dir=Path(tmp.name).parent, use_llm_judge=True, candidate_map={comp_id: [wrong_id]},

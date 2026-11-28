@@ -2,3 +2,6 @@ browser-use==1.0.7
 playwright==1.65.2
 python-dotenv==1.2.4
 PyYAML==6.0.2
+pydantic-ai==2.66.0
+logfire==6.0.0
+genai-prices==0.2.1
