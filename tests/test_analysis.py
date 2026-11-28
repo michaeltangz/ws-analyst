@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.analysis import BriefProse, CitedProseText, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload, writer_facts
+from ws_analyst.analysis import BriefProse, CitedProseText, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload, writer_facts, deterministic_count_facts
 from ws_analyst.db import create_run, init_db, insert_promotion, upsert_retailers
 
 
@@ -49,6 +49,25 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn('CONFIRMED GAP', by_type['confirmed_gap'][0]['wording_basis'])
         self.assertIn('POSSIBLE GAP — NOT CONFIRMED', by_type['possible_gap'][0]['wording_basis'])
         self.assertNotEqual(by_type['confirmed_gap'][0]['id'], by_type['possible_gap'][0]['id'])
+
+    def test_deterministic_count_facts_include_totals_and_gap_categories(self):
+        facts = deterministic_count_facts({
+            'promotion_pushes': [{'product': 'x'}],
+            'accepted': 1,
+            'needs_checking': [{'product': 'OfficeMax Metal Foldback Clip'}],
+            'gaps_confirmed': [
+                {'product': 'OfficeMax Acrylic Whiteboard 900x600'},
+                {'product': 'OfficeMax Shorthand Notebook'},
+            ],
+            'gaps_possible': [{'product': 'OfficeMax Memo Cube Refill'}],
+            'different_material_alternatives': [],
+        })
+        wording = {f['scope']: f['wording_basis'] for f in facts}
+        self.assertIn('exactly 2 confirmed gap products', wording['confirmed_gaps_total'])
+        self.assertIn('exactly 1 confirmed gap in the shorthand notebooks category', wording['gaps_confirmed:shorthand notebooks'])
+        self.assertIn('exactly 1 confirmed gap in the acrylic whiteboards category', wording['gaps_confirmed:acrylic whiteboards'])
+        self.assertIn('exactly 1 possible gap in the memo cubes category', wording['gaps_possible:memo cubes'])
+        self.assertTrue(all(f['id'].startswith('DC') for f in facts))
 
     def test_writer_prose_rejects_numbers_tables_and_unknown_fact_ids(self):
         facts = self.writer_facts_fixture()

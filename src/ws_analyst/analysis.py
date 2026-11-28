@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .db import utc_now
-from .agent_contracts import ReviewerInput, ReviewResult, WriterInput
+from .agent_contracts import ReviewerInput, ReviewResult, WriterInput, review_result_type_for
 from .agent_runtime import run_structured_agent
 
 NZ_TZ = ZoneInfo('Pacific/Auckland')
@@ -376,6 +376,49 @@ def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
             'wording_basis': f'NEEDS CHECKING, not an accepted finding: {item.get("product")} versus {item.get("candidate")}. Reason: {item.get("manual_review_reason")}',
         })
     return facts
+
+
+def deterministic_count_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Reviewer-only count facts; the Reviewer must not count rows itself."""
+    facts: list[dict[str, Any]] = []
+
+    def add(scope: str, wording: str) -> None:
+        facts.append({'id': f'DC{len(facts) + 1}', 'type': 'deterministic_count', 'scope': scope, 'wording_basis': wording})
+
+    total_specs = [
+        ('pushed_items_total', len(analysis.get('promotion_pushes', [])), 'pushed OfficeMax item', 'pushed OfficeMax items'),
+        ('accepted_matches_total', int(analysis.get('accepted') or 0), 'accepted match', 'accepted matches'),
+        ('needs_checking_total', len(analysis.get('needs_checking', [])), 'needs-checking row', 'needs-checking rows'),
+        ('confirmed_gaps_total', len(analysis.get('gaps_confirmed', [])), 'confirmed gap product', 'confirmed gap products'),
+        ('possible_gaps_total', len(analysis.get('gaps_possible', [])), 'possible gap product', 'possible gap products'),
+        ('material_alternatives_total', len(analysis.get('different_material_alternatives', [])), 'different-material alternative', 'different-material alternatives'),
+    ]
+    for scope, count, singular, plural in total_specs:
+        add(scope, f'DETERMINISTIC COUNT: there are exactly {count} {singular if count == 1 else plural}.')
+
+    for gap_key, label in (
+        ('gaps_confirmed', 'confirmed gap'),
+        ('gaps_possible', 'possible gap'),
+        ('different_material_alternatives', 'different-material alternative'),
+        ('needs_checking', 'needs-checking row'),
+    ):
+        counts: dict[str, int] = {}
+        for item in analysis.get(gap_key, []):
+            detailed_category = normalize_category(None, item.get('product') or '')
+            category = detailed_category if detailed_category != 'unknown' else (push_cluster_name(item.get('product') or '') or 'unknown')
+            counts[category] = counts.get(category, 0) + 1
+        for category in sorted(counts):
+            count = counts[category]
+            plural = label + ('' if count == 1 else 's')
+            add(
+                f'{gap_key}:{category}',
+                f'DETERMINISTIC COUNT: there are exactly {count} {plural} in the {category} category.',
+            )
+    return facts
+
+
+def reviewer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    return writer_facts(analysis) + deterministic_count_facts(analysis)
 
 
 class CitedProseText(BaseModel):
@@ -749,10 +792,19 @@ def reviewer_prompt(review_text: str, evidence_manifest: dict[str, Any], review_
 
 The deterministic tables, prices, percentages, counts, links, gap rows, and evidence appendix are intentionally omitted: they were rendered directly from the analysis and separately validated. Review only whether the summary prose and recommendations are supported by, or contradict, the manifest. Do not report omitted deterministic material as a failure.
 
+Mandatory contradiction checks before deciding status:
+- The appended fact_ids are citations only; they never excuse contradictory prose.
+- If prose calls, treats, or includes a possible_gap product as a confirmed gap, that is ALWAYS a failure. Cite the relevant PO fact.
+- If prose calls, treats, or includes a needs_checking row as accepted, verified, or a confirmed price comparison, that is ALWAYS a failure. Cite the relevant NC fact.
+- If prose strengthens a bare price direction with magnitude language, that is ALWAYS a failure unless the exact magnitude is in the fact. Cite the relevant PG fact.
+- If prose compares overall range breadth or assortment size, that is ALWAYS a failure unless an explicit fact makes that comparison.
+
 Rules:
 - status must be "pass" only when there are no failures.
 - status "fail" requires at least one specific failure.
 - Report at most five material failures; keep every failure concise. Never output a failure whose own reasoning says there is no failure or no correction is needed.
+- Every failure MUST copy the exact offending prose substring into offending_quote. It must be verbatim, contiguous text from the reviewed prose, without fact-id brackets or your paraphrase.
+- Every failure MUST cite exactly one contradicted_fact_id from reviewer_facts. Use a DC deterministic-count fact for count/plurality errors; do not count rows yourself.
 - A failure is writer-fixable only when the Writer can correct prose/recommendations without changing deterministic data.
 - Do not penalize the prose for saying discounts are unverified; the evidence policy confirms that GST-inclusive/exclusive representations are not discounts.
 - Do not demand trends or hit-rate claims; insufficient weekly history means those must remain unavailable/low confidence.
@@ -760,6 +812,9 @@ Rules:
 - Fail only material contradictions or unsupported factual claims, not synonym choice or incomplete examples.
 - Lists introduced with words such as "including" or "such as" are illustrative; do not fail them solely for omitting another item.
 - Possible gaps may accurately be described as unresolved, unverified, or requiring further search; do not treat those as confirmed gaps unless the prose does.
+- Treat intensifying magnitude language such as "substantially", "far", "large", "significant", or "much" as a factual magnitude claim. Fail it unless the exact same magnitude claim appears in a cited wording_basis.
+- Do not infer range breadth or assortment comparisons from individual gap rows. Fail claims that one retailer's range is broader/narrower unless an explicit fact says so.
+- Environmental, FSC, and certification claims require exact supporting wording_basis. Never infer FSC certification from EcoMax or a generic environmental label.
 
 WRITER-OWNED PROSE:
 {review_text[:12000]}
@@ -769,11 +824,16 @@ EVIDENCE MANIFEST:
 '''
 
 
-def validate_review_output(result: ReviewResult) -> ReviewResult:
+def validate_review_output(result: ReviewResult, review_text: str | None = None, valid_fact_ids: set[str] | None = None) -> ReviewResult:
     if result.status == 'pass' and result.failures:
         raise ValueError('review status pass cannot include failures')
     if result.status == 'fail' and not result.failures:
         raise ValueError('review status fail requires failures')
+    for failure in result.failures:
+        if review_text is not None and failure.offending_quote not in review_text:
+            raise ValueError('review failure offending_quote is not an exact substring of the reviewed prose')
+        if valid_fact_ids is not None and failure.contradicted_fact_id not in valid_fact_ids:
+            raise ValueError(f'review failure cites unknown fact id {failure.contradicted_fact_id}')
     return result
 
 
@@ -788,14 +848,16 @@ def review_brief(
     prose: BriefProse | None = None,
 ) -> tuple[ReviewResult, float | None, dict[str, int]]:
     full_manifest = build_evidence_manifest(analysis)
+    review_text = cited_prose_review_text(prose) if prose is not None else extract_writer_owned_review_text(brief_text)
+    facts = reviewer_facts(analysis)
+    valid_fact_ids = {str(fact['id']) for fact in facts}
     manifest = {
         'run_id': full_manifest.get('run_id'),
         'week_of_label': full_manifest.get('week_of_label'),
         'evidence_policy': full_manifest.get('evidence_policy'),
         'counts': full_manifest.get('counts'),
-        'writer_facts': full_manifest.get('writer_facts'),
+        'reviewer_facts': facts,
     }
-    review_text = cited_prose_review_text(prose) if prose is not None else extract_writer_owned_review_text(brief_text)
     reviewer_input = ReviewerInput(
         run_id=run_id,
         review_attempt=review_attempt,
@@ -810,7 +872,7 @@ def review_brief(
         purpose=f'weekly_brief_review:attempt_{review_attempt}',
         input_model=reviewer_input,
         input_payload=reviewer_input.model_dump(mode='json'),
-        output_type=ReviewResult,
+        output_type=review_result_type_for(review_text, valid_fact_ids),
         system_prompt='You are a strict evidence reviewer for competitive-analysis briefs. Return only the structured output requested.',
         user_prompt=reviewer_prompt(review_text, manifest, review_attempt),
         model_settings={
@@ -824,7 +886,7 @@ def review_brief(
         timeout=180,
         attempt=review_attempt,
     )
-    return validate_review_output(output), cost, usage
+    return validate_review_output(output, review_text, valid_fact_ids), cost, usage
 
 
 def validate_brief_format(text: str) -> list[str]:

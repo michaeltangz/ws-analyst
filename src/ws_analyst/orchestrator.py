@@ -88,7 +88,7 @@ def add_usage(total: dict[str, int], usage: dict[str, int] | None) -> None:
 
 def review_feedback_lines(failures) -> list[str]:
     return [
-        f"{f.section}: {f.claim} — {f.failure_reason}. Required correction: {f.required_correction}"
+        f"{f.section}: quote {f.offending_quote!r} contradicts {f.contradicted_fact_id}: {f.claim} — {f.failure_reason}. Required correction: {f.required_correction}"
         for f in failures
     ]
 

@@ -102,12 +102,35 @@ appendix
 
     def test_review_status_must_match_failures(self):
         validate_review_output(ReviewResult(status='pass', claims_checked=1, failures=[]))
+        failure = {
+            'section': '1', 'offending_quote': 'exact prose', 'contradicted_fact_id': 'CG1',
+            'claim': 'x', 'failure_reason': 'y', 'required_correction': 'z',
+        }
         with self.assertRaises(ValueError):
-            validate_review_output(ReviewResult(status='pass', claims_checked=1, failures=[{
-                'section': '1', 'claim': 'x', 'failure_reason': 'y', 'required_correction': 'z'
-            }]))
+            validate_review_output(ReviewResult(status='pass', claims_checked=1, failures=[failure]))
         with self.assertRaises(ValueError):
             validate_review_output(ReviewResult(status='fail', claims_checked=1, failures=[]))
+
+    def test_review_contextual_output_type_rejects_bad_quote_and_unknown_fact(self):
+        from ws_analyst.agent_contracts import review_result_type_for
+        output_type = review_result_type_for('The exact prose sentence.', {'CG1', 'DC1'})
+        valid = {
+            'section': 'summary', 'offending_quote': 'exact prose', 'contradicted_fact_id': 'CG1',
+            'claim': 'x', 'failure_reason': 'y', 'required_correction': 'z',
+        }
+        output_type.model_validate({'status': 'fail', 'claims_checked': 1, 'failures': [valid]})
+        for bad in ({**valid, 'offending_quote': 'not present'}, {**valid, 'contradicted_fact_id': 'XX9'}):
+            with self.assertRaises(ValueError):
+                output_type.model_validate({'status': 'fail', 'claims_checked': 1, 'failures': [bad]})
+
+    def test_validate_review_output_rejects_bad_quote_and_unknown_fact(self):
+        failure = ReviewFailure(
+            section='summary', offending_quote='wrong quote', contradicted_fact_id='XX9',
+            claim='x', failure_reason='y', required_correction='z',
+        )
+        result = ReviewResult(status='fail', claims_checked=1, failures=[failure])
+        with self.assertRaises(ValueError):
+            validate_review_output(result, 'the exact prose', {'CG1'})
 
 
 if __name__ == '__main__':
@@ -158,7 +181,8 @@ class ReviewerFailureLoopTests(unittest.TestCase):
             review_calls.append(brief_text)
             self.assertIn('WS is cheaper on foldback clips', brief_text)
             return ReviewResult(status='fail', claims_checked=1, failures=[ReviewFailure(
-                section='1', claim='WS is cheaper on foldback clips',
+                section='1', offending_quote='WS is cheaper on foldback clips.', contradicted_fact_id='PG1',
+                claim='WS is cheaper on foldback clips',
                 failure_reason='Evidence shows WS is dearer on all accepted foldback clip comparisons.',
                 required_correction='Say WS is dearer on foldback clips.', writer_fixable=True,
             )]), 0.0, {'input': 1, 'output': 1}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, create_model, model_validator
 
 
 class WriterInput(BaseModel):
@@ -38,6 +38,8 @@ class ReviewerInput(BaseModel):
 
 class ReviewFailure(BaseModel):
     section: str
+    offending_quote: str = Field(min_length=1, max_length=500)
+    contradicted_fact_id: str = Field(min_length=1, max_length=20)
     claim: str
     failure_reason: str
     required_correction: str
@@ -64,6 +66,29 @@ class ReviewResult(BaseModel):
         if self.status == 'pass' and self.failures:
             raise ValueError('review status pass cannot include failures')
         return self
+
+
+def review_result_type_for(review_text: str, valid_fact_ids: set[str]) -> type[ReviewResult]:
+    """Build a ReviewResult type whose failures are validated against this review context.
+
+    The closure lets pydantic-ai reject impossible reviewer citations during structured
+    output validation, so its normal retry path can correct them.
+    """
+
+    class ContextualReviewFailure(ReviewFailure):
+        @model_validator(mode='after')
+        def quote_and_fact_must_exist_in_context(self):
+            if self.offending_quote not in review_text:
+                raise ValueError('offending_quote must be an exact substring of the reviewed prose')
+            if self.contradicted_fact_id not in valid_fact_ids:
+                raise ValueError('contradicted_fact_id must cite a known reviewer fact id')
+            return self
+
+    return create_model(
+        'ContextualReviewResult',
+        __base__=ReviewResult,
+        failures=(list[ContextualReviewFailure], Field(default_factory=list)),
+    )
 
 
 class WeeklyRunResult(BaseModel):
