@@ -100,7 +100,7 @@ def run_structured_agent(
     input_payload: dict[str, Any] | None,
     output_type: type[OutputT],
     system_prompt: str,
-    user_prompt: str,
+    user_prompt: Any,
     model_settings: dict[str, Any],
     env: dict[str, str],
     artifact_root: Path,

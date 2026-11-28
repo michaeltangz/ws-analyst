@@ -19,6 +19,16 @@ class MatcherInput(BaseModel):
     retry_error: str | None = None
 
 
+class ExtractorInput(BaseModel):
+    run_id: int
+    retailer_name: str
+    source_url: str
+    page_text: str
+    links_text: str
+    embedded_text: str
+    retry_error: str | None = None
+
+
 class ReviewerInput(BaseModel):
     run_id: int
     review_attempt: int

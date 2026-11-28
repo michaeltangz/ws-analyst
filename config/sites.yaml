@@ -106,7 +106,6 @@ llm_judge:
     - wall fixings
     - concealed wall fixings
     - tape core
-    - core
 
 analysis:
   seasonal_exclusion_enabled: true

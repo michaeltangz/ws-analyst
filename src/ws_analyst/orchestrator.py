@@ -12,7 +12,7 @@ from .agent_contracts import WeeklyRunResult
 from .analysis import analyze, generate_writer_prose, review_brief, write_validated_brief
 from .agent_runtime import configure_monitoring, write_json_artifact
 from .config import DATA_DIR, DB_PATH, load_environment
-from .db import connect, insert_agent_step, utc_now
+from .db import connect, create_run, finish_run, init_db, insert_agent_step, utc_now
 
 EXPECTED_RUN18_INVARIANTS = {
     'accepted_matches': 5,
@@ -195,6 +195,66 @@ def run_dev_replay(run_id: int = 18) -> WeeklyRunResult:
     return result
 
 
+
+def run_script_step(con, control_run_id: int, agent: str, step_key: str, cmd: list[str], root: Path) -> tuple[bool, dict[str, Any]]:
+    started = utc_now()
+    completed = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
+    status = 'completed' if completed.returncode == 0 else 'failed'
+    payload = {
+        'cmd': cmd[1:],
+        'returncode': completed.returncode,
+        'stdout': completed.stdout[-20000:],
+        'stderr': completed.stderr[-8000:],
+    }
+    ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{control_run_id}' / agent / f'{step_key}.json', payload)
+    step_id = insert_agent_step(con, control_run_id, agent, step_key, 1, status, None, ref, 0, 0, 0, None, started, utc_now(), None if completed.returncode == 0 else 'step_nonzero_exit')
+    try:
+        parsed = json.loads(completed.stdout)
+    except Exception:
+        parsed = {'unparsed_stdout': completed.stdout[-2000:]}
+    child_run_id = parsed.get('run_id')
+    if agent == 'scout' and child_run_id:
+        usage = con.execute(
+            "SELECT COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(reasoning_tokens),0),COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE run_id=? AND purpose LIKE 'discovery%'",
+            (int(child_run_id),),
+        ).fetchone()
+        con.execute('UPDATE agent_steps SET input_tokens=?,output_tokens=?,reasoning_tokens=?,cost_usd=? WHERE id=?', (*usage, step_id))
+        con.commit()
+    return completed.returncode == 0, parsed
+
+
+def run_fresh_or_scheduled(mode: str) -> WeeklyRunResult:
+    """Minimal fresh OfficeMax orchestration wrapping the existing Scout/Extractor flow."""
+    configure_monitoring()
+    root = Path(__file__).resolve().parents[2]
+    py = root / '.venv' / 'bin' / 'python'
+    con = connect(DB_PATH); init_db(con)
+    control_run_id = create_run(con, f'{mode} OfficeMax orchestration')
+    steps = [
+        ('scout', 'discover_collect', [str(py), 'scripts/run_milestone2.py', '--retailers', 'officemax']),
+        ('extractor', 'extract_enrich', [str(py), 'scripts/run_milestone3.py', '--retailer', 'officemax', '--skip-ws-fetch']),
+        ('matcher', 'search_match', [str(py), 'scripts/run_search_matching.py', '--no-cache']),
+    ]
+    outputs = {}
+    failed_step = None
+    analysis_run_id = None
+    for agent, key, cmd in steps:
+        ok, parsed = run_script_step(con, control_run_id, agent, key, cmd, root)
+        outputs[key] = parsed
+        if not ok:
+            failed_step = agent
+            break
+    if not failed_step:
+        analysis_run_id = int(outputs['search_match'].get('run_id'))
+        result = run_dev_replay(analysis_run_id)
+    else:
+        result = WeeklyRunResult(status='failed', run_id=control_run_id, completed_steps=list(outputs), failed_step=failed_step, failure_class='step_nonzero_exit')
+    details = {'control_run_id': control_run_id, 'analysis_run_id': analysis_run_id, 'mode': mode, 'steps': outputs, 'result': result.model_dump(mode='json')}
+    ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{control_run_id}' / 'orchestrator' / 'fresh_result.json', details)
+    finish_run(con, control_run_id, 'completed' if result.status == 'completed' else 'failed', f'analysis_run_id={analysis_run_id}; result_ref={ref}')
+    print(json.dumps(details, indent=2, ensure_ascii=False))
+    return result
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Warehouse Stationery weekly orchestrator')
     parser.add_argument('--run-id', type=int, default=18)
@@ -203,8 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--stability-passes', type=int, default=3)
     args = parser.parse_args(argv)
     if args.mode in {'fresh', 'scheduled'}:
-        print(json.dumps({'status': 'failed', 'failure_class': 'not_implemented', 'error': 'fresh/scheduled orchestration is disabled until Scout and Extractor migration'}, indent=2))
-        return 2
+        result = run_fresh_or_scheduled(args.mode)
+        return 0 if result.status == 'completed' else 1
     if args.mode == 'dev-live-llm':
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'judge_stability_check.py'
         cmd = [

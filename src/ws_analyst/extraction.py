@@ -15,7 +15,10 @@ from openai import OpenAI
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai import ImageUrl
 
+from .agent_contracts import ExtractorInput
+from .agent_runtime import run_structured_agent
 from .db import insert_extraction_reject, insert_llm_call
 
 
@@ -470,39 +473,45 @@ def extract_page_promotions(
     links_text = json.dumps(links[:180], ensure_ascii=False)[: int(ext['anchor_text_chars'])]
     embedded_text = json.dumps(embedded, ensure_ascii=False)[:12000]
     image_url = screenshot_as_jpeg_data_url(screenshot_path, int(ext['image_max_height']))
-    schema = ExtractionResult.model_json_schema()
-    client = OpenAI(base_url=env['OPENROUTER_BASE_URL'], api_key=env['OPENROUTER_API_KEY'], timeout=180)
+    artifact_root = data_dir / 'agent_runs' / f'run_{run_id}' / 'extractor'
     raw_dir = data_dir / 'llm_raw' / f'run_{run_id}'
     raw_dir.mkdir(parents=True, exist_ok=True)
     retry_error = None
     last_error = None
     for attempt in (1, 2):
         prompt = extraction_prompt(retailer_name, source_url, page_text, links_text, embedded_text, max_products, retry_error)
+        extractor_input = ExtractorInput(
+            run_id=run_id,
+            retailer_name=retailer_name,
+            source_url=source_url,
+            page_text=page_text,
+            links_text=links_text,
+            embedded_text=embedded_text,
+            retry_error=retry_error,
+        )
         try:
-            response = client.chat.completions.create(
-                model=env['OPENROUTER_MODEL'],
-                messages=[
-                    {'role': 'system', 'content': 'You extract structured retailer promotion data accurately. Return JSON only.'},
-                    {'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'image_url', 'image_url': {'url': image_url}}]},
-                ],
-                response_format={'type': 'json_schema', 'json_schema': {'name': 'promotion_extraction', 'schema': schema, 'strict': False}},
-                max_tokens=int(ext['max_tokens']),
-                temperature=0.1,
-                reasoning_effort=ext.get('reasoning_effort', 'none'),
-                extra_body={'usage': {'include': True}},
+            result, _usage, _cost, _input_ref, _output_ref = run_structured_agent(
+                con,
+                run_id=run_id,
+                agent_name='extractor',
+                step_key=f'promotions_attempt_{attempt}',
+                purpose=f'extraction:attempt_{attempt}',
+                input_model=extractor_input,
+                input_payload=extractor_input.model_dump(mode='json'),
+                output_type=ExtractionResult,
+                system_prompt='You extract structured retailer promotion data accurately. Return only the structured output requested.',
+                user_prompt=[prompt, ImageUrl(image_url)],
+                model_settings={
+                    'max_tokens': int(ext['max_tokens']),
+                    'temperature': 0.1,
+                    'openai_reasoning_effort': ext.get('reasoning_effort', 'none'),
+                    'extra_body': {'usage': {'include': True}},
+                },
+                env=env,
+                artifact_root=artifact_root,
+                timeout=180,
+                attempt=attempt,
             )
-        except Exception as e:
-            last_error = f'model_call:{type(e).__name__}:{str(e)[:500]}'
-            insert_extraction_reject(con, run_id, retailer_id, source_url, 'extraction_model_call', last_error)
-            continue
-        usage, cost = usage_and_price(response, env['OPENROUTER_MODEL'])
-        insert_llm_call(con, run_id, f'extraction:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
-        text = response_text(response)
-        raw_path = raw_dir / f'extraction_attempt_{attempt}.txt'
-        raw_path.write_text(text, encoding='utf-8')
-        try:
-            parsed = parse_model_json(text)
-            result = ExtractionResult.model_validate(parsed)
             result.promotions = result.promotions[:max_products]
             fill_missing_product_urls(result, links, source_url)
             for item in result.promotions:
@@ -511,9 +520,11 @@ def extract_page_promotions(
                 normalize_promotion_price_record(item, embedded, html)
             for service in result.services:
                 service.url = normalize_product_url(service.url, source_url)
+            raw_path = raw_dir / f'extraction_attempt_{attempt}.txt'
+            raw_path.write_text(json.dumps(result.model_dump(mode='json'), ensure_ascii=False), encoding='utf-8')
             return result, None
-        except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as e:
+        except Exception as e:
             retry_error = str(e)[:1500]
-            last_error = f'validation:{str(e)[:500]}'
-            insert_extraction_reject(con, run_id, retailer_id, source_url, f'extraction_validation_attempt_{attempt}', str(e)[:2000], str(raw_path))
+            last_error = f'model_or_validation:{type(e).__name__}:{str(e)[:500]}'
+            insert_extraction_reject(con, run_id, retailer_id, source_url, f'extraction_attempt_{attempt}', str(e)[:2000])
     return None, last_error

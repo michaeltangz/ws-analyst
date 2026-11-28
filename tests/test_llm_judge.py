@@ -68,7 +68,7 @@ class LlmJudgeTests(unittest.TestCase):
             )
         self.assertIn('includes a dispenser', accessory_guardrail_reason(result('Candidate includes a dispenser; tape dimensions match')))
         self.assertIn('tape dispenser', accessory_guardrail_reason(result('Candidate includes a tape dispenser')))
-        standard = ['pen shelf', 'pen tray', 'penshelf', 'mounting hardware', 'wall fixings', 'concealed wall fixings', 'tape core', 'core']
+        standard = ['pen shelf', 'pen tray', 'penshelf', 'mounting hardware', 'wall fixings', 'concealed wall fixings', 'tape core']
         self.assertIsNone(accessory_guardrail_reason(result('candidate is magnetic receptive with pen shelf'), standard))
         self.assertIsNone(accessory_guardrail_reason(result('candidate includes concealed wall fixings'), standard))
         self.assertIn('dispenser', accessory_guardrail_reason(result('candidate includes a dispenser'), standard))
