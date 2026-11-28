@@ -13,6 +13,12 @@ from dataclasses import dataclass
 BROWSER_ROBOTS_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36'
 
 
+
+def pipeline_user_agent(config: dict) -> str:
+    tag = str(config.get('user_agent_tag') or '').strip()
+    return f'{BROWSER_ROBOTS_USER_AGENT} {tag}' if tag else BROWSER_ROBOTS_USER_AGENT
+
+
 @dataclass
 class RobotsPolicy:
     url: str
@@ -21,6 +27,7 @@ class RobotsPolicy:
     crawl_delay: float | None
     error: str | None
     parser: urllib.robotparser.RobotFileParser | None
+    text: str = ''
 
     def allowed(self, url: str) -> bool:
         if self.allow_all or self.parser is None:
@@ -33,9 +40,9 @@ def robots_url_for(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, '/robots.txt', '', ''))
 
 
-def fetch_robots(url: str, timeout: int = 20) -> RobotsPolicy:
+def fetch_robots(url: str, timeout: int = 20, user_agent: str | None = None) -> RobotsPolicy:
     robots_url = robots_url_for(url)
-    req = urllib.request.Request(robots_url, headers={'User-Agent': BROWSER_ROBOTS_USER_AGENT})
+    req = urllib.request.Request(robots_url, headers={'User-Agent': user_agent or BROWSER_ROBOTS_USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = getattr(resp, 'status', 200)
@@ -45,7 +52,7 @@ def fetch_robots(url: str, timeout: int = 20) -> RobotsPolicy:
         parser = urllib.robotparser.RobotFileParser(robots_url)
         parser.parse(text.splitlines())
         delay = parser.crawl_delay('*')
-        return RobotsPolicy(robots_url, True, False, float(delay) if delay is not None else None, None, parser)
+        return RobotsPolicy(robots_url, True, False, float(delay) if delay is not None else None, None, parser, text)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return RobotsPolicy(robots_url, True, True, None, None, None)

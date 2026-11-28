@@ -1,0 +1,362 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import sqlite3
+import urllib.parse
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from genai_prices import calc_price
+from openai import OpenAI
+from PIL import Image
+from pydantic import BaseModel, Field, ValidationError
+from pydantic_ai.usage import RequestUsage
+
+from .db import insert_extraction_reject, insert_llm_call
+
+
+class PromotionRecord(BaseModel):
+    product_name: str
+    brand: str | None = None
+    barcode: str | None = None
+    product_url: str | None = None
+    regular_price: float | None = None
+    sale_price: float | None = None
+    discount_text: str | None = None
+    discount_percent: float | None = None
+    promo_text: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    currency: str | None = 'NZD'
+    evidence_text: str
+    source_page_url: str | None = None
+
+
+class ServiceRecord(BaseModel):
+    name: str
+    service_type: str | None = None
+    summary: str | None = None
+    url: str | None = None
+    price_text: str | None = None
+    evidence_text: str
+
+
+class ExtractionResult(BaseModel):
+    retailer: str
+    source_page_url: str
+    promotions: list[PromotionRecord] = Field(default_factory=list)
+    services: list[ServiceRecord] = Field(default_factory=list)
+    extraction_notes: list[str] = Field(default_factory=list)
+
+
+class VisibleHTMLParser(HTMLParser):
+    BLOCK_TAGS = {'p', 'div', 'li', 'br', 'tr', 'h1', 'h2', 'h3', 'h4', 'section', 'article', 'aside', 'footer', 'header'}
+    SKIP_TAGS = {'script', 'style', 'noscript', 'svg', 'template'}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.skip_depth = 0
+        self.text_parts: list[str] = []
+        self.anchor_stack: list[dict[str, Any]] = []
+        self.links: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag == 'a':
+            href = dict(attrs).get('href') or ''
+            self.anchor_stack.append({'href': href, 'parts': []})
+        if tag in self.BLOCK_TAGS:
+            self.text_parts.append('\n')
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS:
+            self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if self.skip_depth:
+            return
+        if tag == 'a' and self.anchor_stack:
+            item = self.anchor_stack.pop()
+            text = ' '.join(''.join(item['parts']).split())
+            if item['href'] and text:
+                self.links.append({'text': text[:300], 'href': item['href']})
+        if tag in self.BLOCK_TAGS:
+            self.text_parts.append('\n')
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_depth:
+            return
+        if data.strip():
+            self.text_parts.append(data)
+            for anchor in self.anchor_stack:
+                anchor['parts'].append(data)
+
+
+def compact_lines(text: str) -> str:
+    lines = [' '.join(line.split()) for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    deduped: list[str] = []
+    previous = None
+    for line in lines:
+        if line != previous:
+            deduped.append(line)
+        previous = line
+    return '\n'.join(deduped)
+
+
+def extract_visible_text_and_links(html: str, base_url: str) -> tuple[str, list[dict[str, str]]]:
+    parser = VisibleHTMLParser()
+    parser.feed(html)
+    text = compact_lines(''.join(parser.text_parts))
+    links: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for link in parser.links:
+        href = urllib.parse.urljoin(base_url, link['href'])
+        key = (link['text'], href)
+        if key in seen or len(link['text']) < 8 or href.endswith('#'):
+            continue
+        seen.add(key)
+        links.append({'text': link['text'], 'url': href})
+    return text, links
+
+
+def extract_embedded_window_products(html: str, limit: int = 30) -> list[dict[str, Any]]:
+    marker = re.search(r'window\.products\s*=\s*', html)
+    if not marker:
+        return []
+    start = html.find('[', marker.end())
+    if start < 0:
+        return []
+    try:
+        value, _ = json.JSONDecoder().raw_decode(html[start:])
+    except Exception:
+        return []
+    return value[:limit] if isinstance(value, list) else []
+
+
+def product_link_priority(link: dict[str, str]) -> int:
+    path = urllib.parse.urlsplit(link['url']).path.lower()
+    score = 0
+    if re.search(r'-\d{5,}(?:\.html?)?/?$', path):
+        score += 3
+    if '/p/' in path or '/product' in path:
+        score += 2
+    if re.search(r'\d{5,}', path):
+        score += 1
+    if len(link.get('text', '')) >= 20:
+        score += 1
+    return score
+
+
+def fill_missing_product_urls(result: ExtractionResult, links: list[dict[str, str]], source_url: str) -> None:
+    def simplify(value: str) -> str:
+        return ' '.join((value or '').lower().split())
+
+    product_links = [link for link in links if product_link_priority(link) > 0]
+    for item in result.promotions:
+        if item.product_url:
+            continue
+        wanted = simplify(item.product_name)
+        best_url = None
+        best_score = 0.0
+        for link in product_links:
+            candidate = simplify(link.get('text', ''))
+            if not candidate:
+                continue
+            if candidate == wanted:
+                score = 1.0
+            elif wanted in candidate or candidate in wanted:
+                import difflib
+                score = 0.9 + 0.1 * difflib.SequenceMatcher(None, wanted, candidate).ratio()
+            else:
+                import difflib
+                score = difflib.SequenceMatcher(None, wanted, candidate).ratio()
+            if score > best_score:
+                best_score = score
+                best_url = link['url']
+        if best_url and best_score >= 0.86:
+            item.product_url = normalize_product_url(best_url, source_url)
+
+
+def normalize_product_url(url: str | None, base_url: str) -> str | None:
+    if not url:
+        return None
+    absolute = urllib.parse.urljoin(base_url, url.strip())
+    parts = urllib.parse.urlsplit(absolute)
+    if parts.scheme not in ('http', 'https'):
+        return None
+    base_host = urllib.parse.urlsplit(base_url).netloc.lower().removeprefix('www.')
+    host = parts.netloc.lower().removeprefix('www.')
+    if host != base_host:
+        return None
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    drop = {'searchid', 'searchpos', 'utm_source', 'utm_medium', 'utm_campaign', 'campaigncode'}
+    kept = [(k, v) for k, v in query if k.lower() not in drop]
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or '/', urllib.parse.urlencode(kept), ''))
+
+
+def screenshot_as_jpeg_data_url(path: Path, max_height: int) -> str:
+    image = Image.open(path).convert('RGB')
+    if image.height > max_height:
+        width = max(1, round(image.width * max_height / image.height))
+        image = image.resize((width, max_height))
+    quality = 86
+    for _ in range(5):
+        buf = io.BytesIO()
+        image.save(buf, format='JPEG', quality=quality, optimize=True)
+        data = buf.getvalue()
+        if len(data) <= 3_500_000:
+            break
+        quality = max(55, quality - 10)
+        image = image.resize((max(640, int(image.width * 0.85)), max(800, int(image.height * 0.85))))
+    return 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
+
+
+def extraction_prompt(retailer: str, source_url: str, page_text: str, links_text: str, embedded_text: str, max_products: int, retry_error: str | None) -> str:
+    retry = f'\nThe previous response failed validation with this error. Correct it and return only valid JSON:\n{retry_error}\n' if retry_error else ''
+    return f'''Extract promotion and service records from this saved retailer page.
+
+Retailer: {retailer}
+Source page URL: {source_url}
+
+Rules:
+- Return only JSON matching the response schema.
+- One promotion record per distinct promoted product, capped at {max_products}.
+- Do not invent missing values; use null.
+- Prices are numeric dollar values when visible; do not include currency symbols in numeric fields. Do not mistake inc-GST and ex-GST representations of the same selling price for regular versus sale prices. If only one selling price is shown, put it in sale_price and leave regular_price null.
+- discount_percent is numeric without the percent sign when explicitly shown or directly computable from regular/sale prices.
+- product_url must be copied from the supplied links when a matching product link is available; do not invent URLs.
+- evidence_text must quote or closely summarize the exact page evidence for the record.
+- Services means actual services mentioned on the page (for example printing, delivery, business services). Do not turn ordinary products into services.
+- Use ISO dates only when explicit/unambiguous; otherwise null.
+- If fewer than {max_products} promotions are visible, return only those visible.
+{retry}
+
+VISIBLE PAGE TEXT:
+{page_text}
+
+PRODUCT/CANDIDATE LINKS:
+{links_text}
+
+EMBEDDED PRODUCT DATA IF PRESENT:
+{embedded_text}
+'''
+
+
+def response_text(response: Any) -> str:
+    content = response.choices[0].message.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return ''.join(part.get('text', '') if isinstance(part, dict) else getattr(part, 'text', '') for part in content)
+    return str(content or '')
+
+
+def usage_and_price(response: Any, model: str) -> tuple[dict[str, int], float | None]:
+    usage = getattr(response, 'usage', None)
+    input_tokens = int(getattr(usage, 'prompt_tokens', 0) or 0)
+    output_tokens = int(getattr(usage, 'completion_tokens', 0) or 0)
+    cache_read = 0
+    cache_write = 0
+    details = getattr(usage, 'prompt_tokens_details', None)
+    if details is not None:
+        cache_read = int(getattr(details, 'cached_tokens', 0) or 0)
+        cache_write = int(getattr(details, 'cache_write_tokens', 0) or 0)
+    extra = getattr(usage, 'model_extra', {}) or {}
+    cost = getattr(usage, 'cost', None)
+    if cost is None:
+        cost = extra.get('cost') if isinstance(extra, dict) else None
+    if cost is None:
+        try:
+            request_usage = RequestUsage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read)
+            cost = float(calc_price(request_usage, model_ref=model, provider_id='openrouter').total_price)
+        except Exception:
+            cost = None
+    return {'input': input_tokens, 'output': output_tokens, 'cache_read': cache_read, 'cache_write': cache_write, 'requests': 1}, cost
+
+
+def parse_model_json(text: str) -> dict[str, Any]:
+    stripped = text.strip()
+    if stripped.startswith('```'):
+        stripped = re.sub(r'^```(?:json)?\s*', '', stripped)
+        stripped = re.sub(r'\s*```$', '', stripped)
+    return json.loads(stripped)
+
+
+def extract_page_promotions(
+    con: sqlite3.Connection,
+    run_id: int,
+    retailer_id: int,
+    retailer_name: str,
+    source_url: str,
+    html_path: Path,
+    screenshot_path: Path,
+    env: dict[str, str],
+    config: dict[str, Any],
+    data_dir: Path,
+) -> tuple[ExtractionResult | None, str | None]:
+    ext = config['extraction']
+    max_products = int(ext['max_products'])
+    html = html_path.read_text(encoding='utf-8', errors='replace')
+    page_text, links = extract_visible_text_and_links(html, source_url)
+    embedded = extract_embedded_window_products(html, max_products)
+    page_text = page_text[: int(ext['page_text_chars'])]
+    links = sorted(links, key=product_link_priority, reverse=True)
+    links_text = json.dumps(links[:180], ensure_ascii=False)[: int(ext['anchor_text_chars'])]
+    embedded_text = json.dumps(embedded, ensure_ascii=False)[:12000]
+    image_url = screenshot_as_jpeg_data_url(screenshot_path, int(ext['image_max_height']))
+    schema = ExtractionResult.model_json_schema()
+    client = OpenAI(base_url=env['OPENROUTER_BASE_URL'], api_key=env['OPENROUTER_API_KEY'], timeout=180)
+    raw_dir = data_dir / 'llm_raw' / f'run_{run_id}'
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    retry_error = None
+    last_error = None
+    for attempt in (1, 2):
+        prompt = extraction_prompt(retailer_name, source_url, page_text, links_text, embedded_text, max_products, retry_error)
+        try:
+            response = client.chat.completions.create(
+                model=env['OPENROUTER_MODEL'],
+                messages=[
+                    {'role': 'system', 'content': 'You extract structured retailer promotion data accurately. Return JSON only.'},
+                    {'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'image_url', 'image_url': {'url': image_url}}]},
+                ],
+                response_format={'type': 'json_schema', 'json_schema': {'name': 'promotion_extraction', 'schema': schema, 'strict': False}},
+                max_tokens=int(ext['max_tokens']),
+                temperature=0.1,
+                reasoning_effort=ext.get('reasoning_effort', 'none'),
+                extra_body={'usage': {'include': True}},
+            )
+        except Exception as e:
+            last_error = f'model_call:{type(e).__name__}:{str(e)[:500]}'
+            insert_extraction_reject(con, run_id, retailer_id, source_url, 'extraction_model_call', last_error)
+            continue
+        usage, cost = usage_and_price(response, env['OPENROUTER_MODEL'])
+        insert_llm_call(con, run_id, f'extraction:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
+        text = response_text(response)
+        raw_path = raw_dir / f'extraction_attempt_{attempt}.txt'
+        raw_path.write_text(text, encoding='utf-8')
+        try:
+            parsed = parse_model_json(text)
+            result = ExtractionResult.model_validate(parsed)
+            result.promotions = result.promotions[:max_products]
+            fill_missing_product_urls(result, links, source_url)
+            for item in result.promotions:
+                item.source_page_url = source_url
+                item.product_url = normalize_product_url(item.product_url, source_url)
+            for service in result.services:
+                service.url = normalize_product_url(service.url, source_url)
+            return result, None
+        except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as e:
+            retry_error = str(e)[:1500]
+            last_error = f'validation:{str(e)[:500]}'
+            insert_extraction_reject(con, run_id, retailer_id, source_url, f'extraction_validation_attempt_{attempt}', str(e)[:2000], str(raw_path))
+    return None, last_error

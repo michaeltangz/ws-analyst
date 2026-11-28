@@ -20,7 +20,7 @@ from browser_use.agent.loop import usage_and_cost
 from browser_use.llm import compatible_profile
 
 from .db import insert_llm_call, upsert_discovered_page
-from .politeness import fetch_robots
+from .politeness import fetch_robots, pipeline_user_agent
 
 
 NON_PUBLIC_PATH = re.compile(r'^/(login|account|cart|checkout|wishlist)(?:[/?]|$)', re.I)
@@ -149,7 +149,7 @@ def discover_retailer_pages(
     disc = config['discovery']
     polite = config['politeness']
     summary: dict[str, Any] = {'retailer': retailer_key, 'saved': 0, 'blocked': False, 'error': None, 'pages': []}
-    policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']))
+    policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']), user_agent=pipeline_user_agent(config))
     if policy.error:
         summary['error'] = f'robots check failed conservatively: {policy.error}'
         summary['blocked'] = True

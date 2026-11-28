@@ -1,3 +1,5 @@
+user_agent_tag: ws-analyst-student-project/0.1
+
 politeness:
   min_delay_seconds: 3.0
   max_delay_seconds: 5.0
@@ -60,3 +62,23 @@ retailers:
     is_us: false
     seed_urls:
       - https://www.pbtech.co.nz/
+
+extraction:
+  max_products: 30
+  max_tokens: 32768
+  reasoning_effort: none
+  image_max_height: 6000
+  page_text_chars: 50000
+  anchor_text_chars: 15000
+
+matching:
+  auto_threshold: 0.82
+  review_threshold: 0.60
+  close_second_delta: 0.05
+
+ws_candidates:
+  slow_min_delay_seconds: 8.0
+  slow_max_delay_seconds: 10.0
+  max_product_fetches: 30
+  max_candidates_per_product: 2
+  manual_csv_path: data/manual/ws_prices.csv

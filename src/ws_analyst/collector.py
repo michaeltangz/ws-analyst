@@ -9,7 +9,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .db import insert_page_visit
-from .politeness import RateLimiter, block_reason, fetch_robots
+from .politeness import RateLimiter, block_reason, fetch_robots, pipeline_user_agent
 
 
 def slugify(text: str) -> str:
@@ -40,7 +40,8 @@ def collect_retailer_pages(
 ) -> dict[str, Any]:
     polite = config['politeness']
     limiter = RateLimiter(float(polite['min_delay_seconds']), float(polite['max_delay_seconds']))
-    policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']))
+    user_agent = pipeline_user_agent(config)
+    policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']), user_agent=user_agent)
     summary = {'retailer': retailer_key, 'visited': 0, 'blocked': False, 'errors': [], 'robots_error': policy.error}
 
     if policy.error:
@@ -57,7 +58,7 @@ def collect_retailer_pages(
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, executable_path=config['browser']['executable_path'])
-        context = browser.new_context(viewport={'width': 1440, 'height': 1200})
+        context = browser.new_context(viewport={'width': 1440, 'height': 1200}, user_agent=user_agent)
         page = context.new_page()
         try:
             for index, url in enumerate(urls, start=1):

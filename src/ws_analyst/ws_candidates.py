@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import csv
+import gzip
+import re
+import sqlite3
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+from .db import insert_price_observation, upsert_product
+from .enrichment import normalize_gtin13
+
+GENERIC_TOKENS = {
+    'the', 'and', 'with', 'for', 'pack', 'each', 'box', 'black', 'white', 'clear', 'colour', 'color',
+    'warehouse', 'stationery', 'officemax', 'new', 'zealand', 'nz', 'a4', 'a3', 'of', 'size',
+}
+
+
+def tokenize(text: str) -> set[str]:
+    tokens = set(re.findall(r'[a-z0-9]+', text.lower()))
+    return {t for t in tokens if len(t) > 1 and t not in GENERIC_TOKENS}
+
+
+def fetch_text(url: str, user_agent: str, timeout: int = 30) -> str:
+    req = urllib.request.Request(url, headers={'User-Agent': user_agent})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        data = response.read(20_000_000)
+    if url.endswith('.gz') or data[:2] == b'\x1f\x8b':
+        data = gzip.decompress(data)
+    return data.decode('utf-8', 'replace')
+
+
+def xml_locations(text: str) -> tuple[str, list[str]]:
+    try:
+        root = ET.fromstring(text.encode('utf-8'))
+    except Exception:
+        return 'invalid', []
+    tag = root.tag.rsplit('}', 1)[-1]
+    locs = []
+    for elem in root.iter():
+        if elem.tag.rsplit('}', 1)[-1] == 'loc' and elem.text:
+            locs.append(elem.text.strip())
+    return tag, locs
+
+
+def cache_path(cache_dir: Path, url: str) -> Path:
+    name = re.sub(r'[^A-Za-z0-9_.-]+', '_', urllib.parse.urlsplit(url).path.strip('/') or 'index')[:160]
+    return cache_dir / name
+
+
+def load_ws_sitemap_urls(
+    ws_homepage: str,
+    robots_text: str,
+    user_agent: str,
+    cache_dir: Path,
+    min_delay: float,
+    max_delay: float,
+) -> tuple[list[str], dict[str, Any]]:
+    import random
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    sitemap_urls = [line.split(':', 1)[1].strip() for line in robots_text.splitlines() if line.lower().startswith('sitemap:')]
+    meta: dict[str, Any] = {'sitemap_index_urls': sitemap_urls, 'product_sitemaps': [], 'errors': []}
+    product_urls: list[str] = []
+    fetched = 0
+
+    def polite_get(url: str) -> str:
+        nonlocal fetched
+        path = cache_path(cache_dir, url)
+        if path.exists():
+            return path.read_text(encoding='utf-8', errors='replace')
+        if fetched:
+            time.sleep(random.uniform(min_delay, max_delay))
+        text = fetch_text(url, user_agent)
+        path.write_text(text, encoding='utf-8')
+        fetched += 1
+        return text
+
+    for index_url in sitemap_urls[:2]:
+        try:
+            kind, locs = xml_locations(polite_get(index_url))
+        except Exception as e:
+            meta['errors'].append(f'sitemap_index:{type(e).__name__}')
+            continue
+        if kind == 'urlset':
+            product_urls.extend(locs)
+            meta['product_sitemaps'].append({'url': index_url, 'count': len(locs)})
+            continue
+        product_sitemaps = [u for u in locs if 'product' in urllib.parse.urlsplit(u).path.lower()]
+        for sitemap_url in product_sitemaps:
+            try:
+                child_kind, child_locs = xml_locations(polite_get(sitemap_url))
+                if child_kind == 'urlset':
+                    product_urls.extend(child_locs)
+                    meta['product_sitemaps'].append({'url': sitemap_url, 'count': len(child_locs)})
+            except Exception as e:
+                meta['errors'].append(f'product_sitemap:{sitemap_url}:{type(e).__name__}')
+    deduped = list(dict.fromkeys(product_urls))
+    meta['product_url_count'] = len(deduped)
+    meta['fetched_sitemaps'] = fetched
+    return deduped, meta
+
+
+def slug_tokens(url: str) -> set[str]:
+    path = urllib.parse.urlsplit(url).path.strip('/')
+    parts = path.split('/') if path else []
+    slug_part = parts[-1] if parts else ''
+    if len(parts) >= 2 and re.fullmatch(r'W\d+(?:\.html?)?', parts[-1], re.I):
+        slug_part = parts[-2]
+    slug = re.sub(r'\.html?$', '', slug_part)
+    return tokenize(slug.replace('-', ' '))
+
+
+def candidate_score(product_name: str, url: str) -> float:
+    want = tokenize(product_name)
+    have = slug_tokens(url)
+    if not want or not have:
+        return 0.0
+    overlap = len(want & have)
+    coverage = overlap / len(want)
+    precision = overlap / len(have)
+    return round((coverage * 0.7) + (precision * 0.3), 4)
+
+
+def select_ws_candidates(product_name: str, sitemap_urls: list[str], limit: int) -> list[tuple[str, float]]:
+    scored = [(url, candidate_score(product_name, url)) for url in sitemap_urls]
+    scored = [(url, score) for url, score in scored if score >= 0.25]
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:limit]
+
+
+def import_manual_ws_csv(
+    con: sqlite3.Connection,
+    run_id: int,
+    retailer_id: int,
+    csv_path: Path,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {'path': str(csv_path), 'rows': 0, 'errors': [], 'exists': csv_path.exists()}
+    if not csv_path.exists():
+        return result
+    with csv_path.open(newline='', encoding='utf-8-sig') as f:
+        reader = csv.DictReader(f)
+        required = {'gtin13', 'name', 'price', 'url'}
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            result['errors'].append(f'missing_columns:{",".join(sorted(missing))}')
+            return result
+        for line_number, row in enumerate(reader, start=2):
+            try:
+                name = (row.get('name') or '').strip()
+                url = (row.get('url') or '').strip() or None
+                if not name:
+                    raise ValueError('missing name')
+                try:
+                    price = float((row.get('price') or '').replace('$', '').replace(',', '').strip())
+                except Exception:
+                    price = None
+                item = {
+                    'product_url': url,
+                    'product_code': None,
+                    'name': name,
+                    'brand': (row.get('brand') or '').strip() or None,
+                    'sku': None,
+                    'gtin_raw': (row.get('gtin13') or '').strip() or None,
+                    'gtin13': normalize_gtin13(row.get('gtin13')),
+                    'mpn': (row.get('mpn') or '').strip() or None,
+                    'price': price,
+                    'currency': 'NZD',
+                    'availability': None,
+                    'source': 'manual_csv',
+                    'jsonld_json': None,
+                }
+                product_id = upsert_product(con, retailer_id, item)
+                insert_price_observation(con, run_id, product_id, price, None)
+                result['rows'] += 1
+            except Exception as e:
+                result['errors'].append(f'line_{line_number}:{type(e).__name__}:{str(e)[:120]}')
+    return result
