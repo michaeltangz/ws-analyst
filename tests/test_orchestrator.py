@@ -44,6 +44,10 @@ appendix
         self.assertNotIn('writer summary prose', comparable)
         self.assertNotIn('writer prose', comparable)
 
+    def test_fail_status_requires_failure_details(self):
+        with self.assertRaises(ValueError):
+            ReviewResult(status='fail', claims_checked=1, failures=[])
+
     def test_review_status_must_match_failures(self):
         validate_review_output(ReviewResult(status='pass', claims_checked=1, failures=[]))
         with self.assertRaises(ValueError):

@@ -143,22 +143,9 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
             completed.append(f'deterministic_render_validate_round_{review_round}')
 
             current_step = f'reviewer_attempt_{review_round}'
-            try:
-                review, review_cost, review_usage = review_brief(
-                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
-                )
-            except ValueError as exc:
-                if type(exc).__name__ != 'UnexpectedModelBehavior' and 'requires failures' not in str(exc):
-                    raise
-                # A status/failures contradiction is malformed reviewer output, not
-                # evidence of a brief defect. Retry the Reviewer once at a distinct
-                # diagnostic attempt number; this does not consume the Writer retry.
-                review, retry_cost, retry_usage = review_brief(
-                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round + 100, correction=str(exc),
-                )
-                review_cost = float(review_cost or 0.0) + float(retry_cost or 0.0)
-                for key in review_usage:
-                    review_usage[key] = int(review_usage.get(key) or 0) + int(retry_usage.get(key) or 0)
+            review, review_cost, review_usage = review_brief(
+                con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
+            )
             review_attempts = review_round
             total_cost += float(review_cost or 0.0)
             add_usage(totals, review_usage)
@@ -243,7 +230,23 @@ def run_script_step(con, control_run_id: int, agent: str, step_key: str, cmd: li
     return completed.returncode == 0, parsed
 
 
-def run_fresh_or_scheduled(mode: str) -> WeeklyRunResult:
+def format_run_notification(con, run_id: int, result: WeeklyRunResult) -> str:
+    counts = dict(con.execute('select status,count(*) from product_matches where run_id=? group by status', (run_id,)).fetchall())
+    gap_counts = dict(con.execute("select kind,count(*) from findings where run_id=? and kind like '%gap%' group by kind", (run_id,)).fetchall())
+    cost = con.execute('select sum(cost_usd) from agent_steps where run_id=?', (run_id,)).fetchone()[0] or 0.0
+    if result.status == 'completed':
+        return (
+            f"WS weekly brief completed. Run {run_id}: accepted {counts.get('auto_matched', 0)}, "
+            f"needs checking {counts.get('manual_review', 0)}, confirmed gaps {gap_counts.get('confirmed_assortment_gap', 0)}. "
+            f"Brief: {result.brief_artifact_ref or 'unavailable'}. Cost: ${float(cost):.6f}"
+        )
+    return (
+        f"WS weekly brief failed. Run {run_id}: failed step {result.failed_step or 'unknown'}; "
+        f"failure class {result.failure_class or 'unknown'}."
+    )
+
+
+def run_fresh_or_scheduled(mode: str, notify: bool = False) -> WeeklyRunResult:
     """Run one fresh OfficeMax job in one database run and one Logfire trace."""
     configure_monitoring()
     ensure_data_dirs()
@@ -325,7 +328,10 @@ def run_fresh_or_scheduled(mode: str) -> WeeklyRunResult:
     details = {'run_id': run_id, 'mode': mode, 'single_run': True, 'steps': outputs, 'result': result.model_dump(mode='json')}
     ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'orchestrator' / 'fresh_result.json', details)
     finish_run(con, run_id, 'completed' if result.status == 'completed' else 'failed', f'result_ref={ref}')
-    print(json.dumps(details, indent=2, ensure_ascii=False))
+    if notify:
+        print(format_run_notification(con, run_id, result))
+    else:
+        print(json.dumps(details, indent=2, ensure_ascii=False))
     return result
 
 def main(argv: list[str] | None = None) -> int:
@@ -334,9 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--mode', choices=['dev', 'dev-live-llm', 'fresh', 'scheduled'], default='dev')
     parser.add_argument('--judge-source-run-id', type=int, default=21, help='saved Matcher input run for live judge diagnostics')
     parser.add_argument('--stability-passes', type=int, default=3)
+    parser.add_argument('--notify', action='store_true', help='print a concise notification payload for OpenClaw delivery')
     args = parser.parse_args(argv)
     if args.mode in {'fresh', 'scheduled'}:
-        result = run_fresh_or_scheduled(args.mode)
+        result = run_fresh_or_scheduled(args.mode, notify=args.notify)
         return 0 if result.status == 'completed' else 1
     if args.mode == 'dev-live-llm':
         script = Path(__file__).resolve().parents[2] / 'scripts' / 'judge_stability_check.py'

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class WriterInput(BaseModel):
@@ -49,6 +49,12 @@ class ReviewResult(BaseModel):
     status: Literal['pass', 'fail']
     claims_checked: int = Field(ge=0)
     failures: list[ReviewFailure] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def fail_requires_failure_details(self):
+        if self.status == 'fail' and not self.failures:
+            raise ValueError('review status fail requires at least one failure')
+        return self
 
 
 class WeeklyRunResult(BaseModel):

@@ -632,7 +632,6 @@ def review_brief(
     env: dict[str, str],
     data_dir: Path,
     review_attempt: int,
-    correction: str | None = None,
 ) -> tuple[ReviewResult, float | None, dict[str, int]]:
     manifest = build_evidence_manifest(analysis)
     reviewer_input = ReviewerInput(
@@ -651,7 +650,7 @@ def review_brief(
         input_payload=reviewer_input.model_dump(mode='json'),
         output_type=ReviewResult,
         system_prompt='You are a strict evidence reviewer for competitive-analysis briefs. Return only the structured output requested.',
-        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt) + ((('\nCorrect this malformed prior review response: ' + correction + '\n') if correction else '')),
+        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt),
         model_settings={
             'max_tokens': 8000,
             'temperature': 0.0,
