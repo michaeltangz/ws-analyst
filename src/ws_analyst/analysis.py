@@ -352,7 +352,7 @@ def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     for index, item in enumerate(analysis.get('price_gaps', []), 1):
         direction = "Warehouse Stationery's listed price is dearer than OfficeMax" if item.get('direction') == 'ws_dearer' else "Warehouse Stationery's listed price is cheaper than OfficeMax" if item.get('direction') == 'ws_cheaper' else "Warehouse Stationery's listed price and OfficeMax's price are equal"
         facts.append({
-            'id': f'PG{index}', 'type': 'price_gap', 'product': item.get('product'),
+            'id': f'PG{index}', 'type': 'price_gap', 'product': item.get('product'), 'direction': item.get('direction'),
             'wording_basis': f'{direction} for {item.get("product")} versus {item.get("ws_candidate")} on a {item.get("unit_label") or item.get("basis")} basis; this is an accepted match.',
         })
     for index, item in enumerate(analysis.get('gaps_confirmed', []), 1):
@@ -468,6 +468,95 @@ def prose_texts(prose: BriefProse) -> list[CitedProseText]:
     return list(prose.summary_sentences) + list(prose.recommendations)
 
 
+_WS_CHEAPER_PATTERNS = [
+    r"\b(?:warehouse stationery|ws)\s+(?:undercuts?|beats)\s+officemax\b",
+    r"\b(?:warehouse stationery|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:cheaper|less expensive|lower)\b",
+    r"\b(?:warehouse stationery|ws)\s+(?:is|are)\s+(?:cheaper|less expensive)\b",
+    r"\b(?:warehouse stationery|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:lower|cheaper)\s+(?:listed\s+)?price",
+    r"\bofficemax(?:'s)?(?: accepted-match)? prices?\s+(?:sit|sits|are|is)\s+above\s+(?:warehouse stationery|ws)\b",
+    r"\bofficemax\s+(?:is|are)\s+(?:dearer|more expensive)\s+than\s+(?:warehouse stationery|ws)\b",
+]
+
+_WS_DEARER_PATTERNS = [
+    r"\bofficemax\s+(?:undercuts?|beats)\s+(?:warehouse stationery|ws)\b",
+    r"\bofficemax(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:cheaper|less expensive|lower)\b",
+    r"\bofficemax\s+(?:is|are)\s+(?:cheaper|less expensive)\s+than\s+(?:warehouse stationery|ws)\b",
+    r"\bofficemax\s+(?:has|have|offers?)\s+(?:the\s+)?(?:lower|cheaper)\s+(?:listed\s+)?price",
+    r"\b(?:warehouse stationery|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:dearer|more expensive|higher)\b",
+    r"\b(?:warehouse stationery|ws)\s+(?:is|are)\s+(?:dearer|more expensive)\b",
+    r"\b(?:warehouse stationery|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:higher|dearer|more expensive)\s+(?:listed\s+)?price",
+    r"\b(?:warehouse stationery|ws)\s+price premium\b",
+]
+
+
+def _normalise_prose_direction_text(text: str) -> str:
+    return re.sub(r'\s+', ' ', text.lower().replace('’', "'")).strip()
+
+
+def _negated_claim(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 35):start]
+    return bool(re.search(r'\b(?:not|never|no longer|hardly)\s*$', prefix))
+
+
+def _detected_price_directions(text: str) -> list[tuple[str, str]]:
+    """Detect comparative price-direction claims as (claimed_ws_direction, phrase)."""
+    found: list[tuple[str, str]] = []
+    for direction, patterns in (
+        ('ws_cheaper', _WS_CHEAPER_PATTERNS),
+        ('ws_dearer', _WS_DEARER_PATTERNS),
+    ):
+        for pattern in patterns:
+            for match in re.finditer(pattern, text, re.I):
+                if not _negated_claim(text, match.start()):
+                    found.append((direction, match.group(0)))
+    return found
+
+
+def price_gap_reference_terms(product: str | None) -> set[str]:
+    """Product/category phrases that count as a nearby reference to a price-gap product."""
+    lowered = _normalise_prose_direction_text(product or '')
+    text = re.sub(r'[^a-z0-9]+', ' ', lowered).strip()
+    terms = {text} if text else set()
+    if 'porcelain' in lowered and 'whiteboard' in lowered:
+        terms.update({'porcelain whiteboard', 'porcelain whiteboards'})
+    elif 'acrylic' in lowered and 'whiteboard' in lowered:
+        terms.update({'acrylic whiteboard', 'acrylic whiteboards'})
+    else:
+        cluster = push_cluster_name(product or '')
+        if cluster:
+            terms.add(cluster)
+            if cluster.endswith('s') and len(cluster) > 3:
+                terms.add(cluster[:-1])
+    if 'foldback' in lowered:
+        terms.update({'foldback clip', 'foldback clips'})
+    if 'packaging tape' in lowered:
+        terms.add('packaging tape')
+    return {term for term in terms if len(term) >= 5}
+
+
+def price_direction_confusion_errors(prose: BriefProse, facts: list[dict[str, Any]]) -> list[str]:
+    """Reject prose that contradicts the deterministic sign of a cited price gap."""
+    errors: list[str] = []
+    price_facts = [fact for fact in facts if fact.get('type') == 'price_gap' and fact.get('direction')]
+    for cited in prose_texts(prose):
+        text = _normalise_prose_direction_text(cited.text)
+        claims = _detected_price_directions(text)
+        if not claims:
+            continue
+        for fact in price_facts:
+            terms = price_gap_reference_terms(str(fact.get('product') or ''))
+            if not any(term in text for term in terms):
+                continue
+            for claimed_direction, phrase in claims:
+                fact_direction = str(fact.get('direction'))
+                contradicts = fact_direction == 'equal' or claimed_direction != fact_direction
+                if contradicts:
+                    errors.append(
+                        f'{fact["id"]} is {fact_direction} but price-direction text {phrase!r} implies {claimed_direction}: {cited.text[:160]}'
+                    )
+    return errors
+
+
 def possible_gap_confusion_errors(prose: BriefProse, facts: list[dict[str, Any]]) -> list[str]:
     """Reject prose that calls a possible-gap product confirmed."""
     errors: list[str] = []
@@ -503,6 +592,7 @@ def validate_writer_prose_payload(payload: dict[str, Any], facts: list[dict[str,
             errors.append('recommendations must be unnumbered strings; numbering is deterministic')
             break
     errors.extend(possible_gap_confusion_errors(prose, facts))
+    errors.extend(price_direction_confusion_errors(prose, facts))
     return (None if errors else prose), errors
 
 def render_promotions_table(pushes: list[dict[str, Any]]) -> str:

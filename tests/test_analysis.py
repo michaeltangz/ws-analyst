@@ -90,6 +90,61 @@ class AnalysisTests(unittest.TestCase):
         self.assertIsNone(prose)
         self.assertIn('unknown fact_ids', errors[0])
 
+    def price_gap_facts_fixture(self):
+        return self.writer_facts_fixture() + [
+            {'id': 'PG1', 'type': 'price_gap', 'direction': 'ws_dearer', 'product': 'OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12', 'wording_basis': "Warehouse Stationery's listed price is dearer than OfficeMax"},
+            {'id': 'PG2', 'type': 'price_gap', 'direction': 'ws_dearer', 'product': 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Tan', 'wording_basis': "Warehouse Stationery's listed price is dearer than OfficeMax"},
+        ]
+
+    def prose_payload_with_summary(self, text):
+        return {
+            'summary_sentences': [self.cited(text, 'PG1', 'PG2')],
+            'recommendations': [self.cited('Review clips.', 'PG1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve rows.', 'PC1')],
+        }
+
+    def test_price_direction_check_rejects_heldout_undercuts_claim(self):
+        prose, errors = validate_writer_prose_payload(
+            self.prose_payload_with_summary('Warehouse Stationery undercuts OfficeMax on accepted foldback clip and packaging tape comparisons.'),
+            self.price_gap_facts_fixture(),
+        )
+        self.assertIsNone(prose)
+        self.assertTrue(any('PG1' in error and 'ws_dearer' in error for error in errors), errors)
+        self.assertTrue(any('undercuts officeMax'.lower() in error.lower() or 'undercuts officemax' in error.lower() for error in errors), errors)
+
+    def test_price_direction_check_accepts_matching_direction_and_negation(self):
+        facts = self.price_gap_facts_fixture()
+        prose, errors = validate_writer_prose_payload(
+            self.prose_payload_with_summary("Warehouse Stationery's listed price is dearer than OfficeMax on accepted foldback clip and packaging tape comparisons."),
+            facts,
+        )
+        self.assertIsNotNone(prose)
+        self.assertEqual(errors, [])
+        prose, errors = validate_writer_prose_payload(
+            self.prose_payload_with_summary('Warehouse Stationery is not cheaper than OfficeMax for foldback clips.'),
+            facts,
+        )
+        self.assertIsNotNone(prose)
+        self.assertEqual(errors, [])
+
+    def test_price_direction_check_catches_subject_inversions_and_lower_higher_price(self):
+        facts = self.price_gap_facts_fixture()
+        for text in (
+            'Warehouse Stationery beats OfficeMax on packaging tape price.',
+            'Warehouse Stationery offers the lower price for packaging tape.',
+            "Warehouse Stationery's price is lower for packaging tape.",
+        ):
+            prose, errors = validate_writer_prose_payload(self.prose_payload_with_summary(text), facts)
+            self.assertIsNone(prose, text)
+            self.assertTrue(any('PG2' in error for error in errors), (text, errors))
+        for text in (
+            'OfficeMax beats Warehouse Stationery on packaging tape price.',
+            'OfficeMax offers the lower price for packaging tape.',
+            "Warehouse Stationery's price is higher for packaging tape.",
+        ):
+            prose, errors = validate_writer_prose_payload(self.prose_payload_with_summary(text), facts)
+            self.assertIsNotNone(prose, text)
+            self.assertEqual(errors, [])
+
     def test_possible_gap_cannot_be_called_confirmed(self):
         facts = self.writer_facts_fixture()
         prose, errors = validate_writer_prose_payload({
