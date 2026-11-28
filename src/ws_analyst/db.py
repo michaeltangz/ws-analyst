@@ -523,6 +523,9 @@ def init_search_schema(con: sqlite3.Connection) -> None:
         ('llm_key_differences_json', 'TEXT'),
         ('llm_reason', 'TEXT'),
         ('llm_response_path', 'TEXT'),
+        ('shelf_price_pct_delta', 'REAL'),
+        ('llm_guardrail_applied', 'INTEGER'),
+        ('llm_guardrail_reason', 'TEXT'),
     ]:
         _add_column_if_missing(con, 'product_matches', column, definition)
     _add_column_if_missing(con, 'llm_calls', 'reasoning_tokens', 'INTEGER')
@@ -731,8 +734,9 @@ def insert_product_match(
             match_type, price_source, competitor_price_incl_gst, ws_price_incl_gst, price_confidence,
             shelf_price_delta, competitor_unit_price, ws_unit_price, unit_type, unit_price_delta, brand_segment,
             rule_ws_product_id, rule_confidence, rule_status, llm_is_equivalent, llm_product_type,
-            llm_key_differences_json, llm_reason, llm_response_path
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            llm_key_differences_json, llm_reason, llm_response_path, shelf_price_pct_delta,
+            llm_guardrail_applied, llm_guardrail_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence[:2000], utc_now(),
@@ -742,7 +746,8 @@ def insert_product_match(
             details.get('unit_price_delta'), details.get('brand_segment'),
             details.get('rule_ws_product_id'), details.get('rule_confidence'), details.get('rule_status'),
             details.get('llm_is_equivalent'), details.get('llm_product_type'), details.get('llm_key_differences_json'),
-            details.get('llm_reason'), details.get('llm_response_path'),
+            details.get('llm_reason'), details.get('llm_response_path'), details.get('shelf_price_pct_delta'),
+            details.get('llm_guardrail_applied'), details.get('llm_guardrail_reason'),
         ),
     )
     con.commit()

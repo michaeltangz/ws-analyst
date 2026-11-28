@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,8 @@ Critical rules:
 - Do not require the brands to match for equivalent products.
 - Consider product type first, then key dimensions/size, material, format, colour where relevant, and pack quantity.
 - Pack-size differences do not automatically prevent equivalence; note them in key_differences.pack.
+- Accessory and format differences matter for price comparison. If the candidate bundles a meaningful extra item or component (for example a dispenser, holder, kit, or mobile stand) but the underlying product is otherwise the same, you may select it, but confidence must be no higher than 0.79 and the inclusion must be stated in key_differences.
+- If the candidate is a different core format or configuration (for example mobile versus wall-mounted, holder versus refill, kit versus single replacement item, or materially different construction), return best_candidate_id=null instead of selecting it.
 - If no candidate is the same kind of product, return best_candidate_id=null and is_equivalent=false.
 - Never choose the "least wrong" candidate.
 - confidence is the equivalence confidence when a candidate is selected. If returning null, confidence is your confidence in the rejection.
@@ -108,7 +111,68 @@ def validate_judge_result(data: dict[str, Any], candidate_ids: set[int]) -> Judg
         raise ValueError('selected candidate requires is_equivalent=true')
     if result.best_candidate_id is not None and result.best_candidate_id not in candidate_ids:
         raise ValueError('best_candidate_id is not one of the supplied candidate ids')
+    return ensure_accessory_difference_recorded(result)
+
+
+ACCESSORY_WORDS = r'(?:mobile\s+stand|pen\s+shelf|penshelf|pen\s+tray|dispenser|holder|kit|stand|tray)'
+NEGATIVE_ACCESSORY_RE = re.compile(
+    r'\b(?:no|without|lacks?|does\s+not\s+include|doesn\'t\s+include|not\s+include|not\s+bundled\s+with|same\s+as\s+(?:a\s+)?plain\s+roll)\b',
+    re.I,
+)
+POSITIVE_ACCESSORY_PATTERNS = [
+    rf'\b(?:candidate|ws|warehouse\s+stationery)\b.*\b(?:includes?|included|including|comes\s+with|bundled\s+with|has|with|on)\s+(?:a\s+|an\s+)?(?:\w+[\s-]+){{0,2}}?{ACCESSORY_WORDS}\b',
+    rf'\b{ACCESSORY_WORDS}\s+(?:is\s+)?(?:included|inclusion|bundled)\b',
+    rf'\bcandidate\s+is\b.*\b(?:on|with)\s+(?:a\s+|an\s+)?(?:\w+[\s-]+){{0,2}}?{ACCESSORY_WORDS}\b',
+]
+
+
+def accessory_inclusion_sentence(text: str | None) -> str | None:
+    """Return a sentence affirming that the candidate includes an accessory.
+
+    Negative or neutral statements such as "no dispenser", "without holder", or
+    "same as a plain roll" deliberately do not count as inclusion.
+    """
+    for sentence in re.split(r'(?:\.(?=\s|$)|;|\n)+', text or ''):
+        sentence = sentence.strip()
+        if not sentence or not re.search(ACCESSORY_WORDS, sentence, re.I):
+            continue
+        if NEGATIVE_ACCESSORY_RE.search(sentence):
+            continue
+        if any(re.search(pattern, sentence, re.I) for pattern in POSITIVE_ACCESSORY_PATTERNS):
+            return sentence[:300]
+    return None
+
+
+def key_differences_text(result: JudgeResult) -> str:
+    return '. '.join(
+        value for value in [
+            result.key_differences.size,
+            result.key_differences.material,
+            result.key_differences.pack,
+            result.key_differences.other,
+        ] if value
+    )
+
+
+def ensure_accessory_difference_recorded(result: JudgeResult) -> JudgeResult:
+    """Copy the judge's own accessory-inclusion wording into key_differences when omitted.
+
+    The model sometimes states the inclusion accurately in reason but leaves all
+    key_differences fields null. This normalization preserves that evidence in the
+    required structured field instead of discarding an otherwise valid judgment.
+    """
+    reason_hit = accessory_inclusion_sentence(result.reason)
+    if reason_hit and not accessory_inclusion_sentence(key_differences_text(result)):
+        if result.key_differences.other:
+            result.key_differences.other = result.key_differences.other + '; ' + reason_hit
+        else:
+            result.key_differences.other = reason_hit
     return result
+
+
+def accessory_guardrail_reason(result: JudgeResult) -> str | None:
+    combined = '. '.join(value for value in [key_differences_text(result), result.reason] if value)
+    return accessory_inclusion_sentence(combined)
 
 
 def judge_candidates(

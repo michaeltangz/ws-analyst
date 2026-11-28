@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from ws_analyst.db import connect, create_run, init_db, upsert_product, upsert_retailers
 from ws_analyst.evaluation import evaluate_ground_truth
-from ws_analyst.llm_judge import validate_judge_result
+from ws_analyst.llm_judge import JudgeResult, KeyDifferences, accessory_guardrail_reason, validate_judge_result
 from ws_analyst.matching import run_matching
 
 
@@ -48,6 +48,29 @@ class LlmJudgeTests(unittest.TestCase):
                 'confidence': 0.9,
                 'reason': 'unknown',
             }, {1})
+        normalized = validate_judge_result({
+            'best_candidate_id': 1,
+            'is_equivalent': True,
+            'product_type': 'tape',
+            'key_differences': {},
+            'confidence': 0.79,
+            'reason': 'Same tape, but the candidate includes a dispenser.',
+        }, {1})
+        self.assertIn('includes a dispenser', normalized.key_differences.other)
+
+    def test_accessory_guardrail_positive_only_for_inclusion_text(self):
+        def result(text):
+            return JudgeResult(
+                best_candidate_id=1, is_equivalent=True, product_type='tape',
+                key_differences=KeyDifferences(other=text), confidence=0.9, reason='same tape'
+            )
+        self.assertIn('includes a dispenser', accessory_guardrail_reason(result('Candidate includes a dispenser; tape dimensions match')))
+        self.assertIn('tape dispenser', accessory_guardrail_reason(result('Candidate includes a tape dispenser')))
+        self.assertIn('pen shelf', accessory_guardrail_reason(result('candidate includes pen shelf and concealed wall fixings')))
+        self.assertIn('comes with a holder', accessory_guardrail_reason(result('Candidate comes with a holder')))
+        self.assertIsNone(accessory_guardrail_reason(result('No dispenser; same as a plain roll')))
+        self.assertIsNone(accessory_guardrail_reason(result('Candidate does not include a dispenser')))
+        self.assertIsNone(accessory_guardrail_reason(result('Colour differs only')))
 
     def test_llm_match_stores_structured_evidence_rule_comparison_and_reasoning_tokens(self):
         tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
@@ -79,7 +102,7 @@ class LlmJudgeTests(unittest.TestCase):
                 'best_candidate_id': right_id,
                 'is_equivalent': True,
                 'product_type': 'tape',
-                'key_differences': {'size': 'same', 'material': None, 'pack': 'same', 'other': 'both tan'},
+                'key_differences': {'size': 'same', 'material': None, 'pack': 'same', 'other': 'Candidate includes a dispenser; both are tan'},
                 'confidence': 0.9,
                 'reason': 'Same kind of packaging tape with matching dimensions.',
             }
@@ -99,7 +122,11 @@ class LlmJudgeTests(unittest.TestCase):
             row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
             self.assertEqual(summary['llm_judged'], 1)
             self.assertEqual(row['ws_product_id'], right_id)
-            self.assertEqual(row['status'], 'auto_matched')
+            self.assertEqual(row['status'], 'manual_review')
+            self.assertEqual(row['confidence'], 0.79)
+            self.assertEqual(row['llm_guardrail_applied'], 1)
+            self.assertIn('dispenser', row['llm_guardrail_reason'])
+            self.assertAlmostEqual(row['shelf_price_pct_delta'], 15.48, places=2)
             self.assertEqual(row['llm_is_equivalent'], 1)
             self.assertEqual(row['llm_product_type'], 'tape')
             self.assertIn('matching dimensions', row['llm_reason'])

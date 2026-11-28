@@ -204,6 +204,7 @@ def match_details(comp: sqlite3.Row, ws_row: sqlite3.Row | None, match_type: str
         'ws_price_incl_gst': ws_price,
         'price_confidence': price_confidence if ws_price is not None else 0.0,
         'shelf_price_delta': round(ws_price - comp_price, 4) if ws_price is not None and comp_price is not None else None,
+        'shelf_price_pct_delta': round(((ws_price - comp_price) / comp_price) * 100.0, 2) if ws_price is not None and comp_price not in (None, 0) else None,
         'competitor_unit_price': comp_unit_cmp,
         'ws_unit_price': ws_unit_cmp,
         'unit_type': unit_type,
@@ -217,7 +218,7 @@ def price_evidence(details: dict[str, Any]) -> str:
     if details.get('competitor_price_incl_gst') is not None or details.get('ws_price_incl_gst') is not None:
         parts.append(
             f"shelf comp={details.get('competitor_price_incl_gst')} ws={details.get('ws_price_incl_gst')} "
-            f"delta={details.get('shelf_price_delta')}"
+            f"delta={details.get('shelf_price_delta')} pct_delta={details.get('shelf_price_pct_delta')}%"
         )
     if details.get('unit_type'):
         parts.append(
@@ -474,7 +475,17 @@ def run_matching(
             summary['llm_errors'] += 1
             summary['equivalent'] += 1
             continue
-        confidence = float(result.confidence)
+        from .llm_judge import accessory_guardrail_reason
+        judge_confidence = float(result.confidence)
+        guardrail_reason = accessory_guardrail_reason(result)
+        confidence = judge_confidence
+        if guardrail_reason and confidence > 0.79:
+            confidence = 0.79
+        if guardrail_reason and confidence != judge_confidence:
+            llm_common['llm_guardrail_applied'] = 1
+            llm_common['llm_guardrail_reason'] = (
+                f'capped {judge_confidence:.3f} to {confidence:.3f}: {guardrail_reason}'
+            )
         if confidence >= auto_threshold:
             status = 'auto_matched'
         elif confidence >= review_threshold:
@@ -492,6 +503,8 @@ def run_matching(
             f"LLM equivalence confidence {confidence:.3f}; rule similarity {rule['confidence']:.3f} ({rule['status']}); "
             f"type={result.product_type}; reason={result.reason}; match_type=equivalent"
         )
+        if llm_common.get('llm_guardrail_applied'):
+            evidence += '; accessory guardrail ' + str(llm_common['llm_guardrail_reason'])
         if no_search_price:
             evidence += '; search result had no price, forced manual review'
         if ambiguous_search_price:
