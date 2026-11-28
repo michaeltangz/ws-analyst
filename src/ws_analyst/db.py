@@ -79,6 +79,7 @@ def init_db(con: sqlite3.Connection) -> None:
     )
     con.commit()
     init_milestone3_schema(con)
+    init_search_schema(con)
 
 
 def upsert_retailers(con: sqlite3.Connection, retailers: dict[str, dict[str, Any]]) -> dict[str, int]:
@@ -206,11 +207,15 @@ def init_milestone3_schema(con: sqlite3.Connection) -> None:
             price REAL,
             currency TEXT,
             availability TEXT,
-            source TEXT NOT NULL CHECK(source IN ('jsonld', 'manual_csv')),
+            source TEXT NOT NULL CHECK(source IN ('jsonld', 'manual_csv', 'search')),
             jsonld_json TEXT,
+            evidence_text TEXT,
+            source_date TEXT,
+            source_metadata_json TEXT,
+            brand_segment TEXT,
             first_seen_at TEXT NOT NULL,
             last_seen_at TEXT NOT NULL,
-            UNIQUE(retailer_id, product_url)
+            UNIQUE(retailer_id, product_url, source)
         );
 
         CREATE TABLE IF NOT EXISTS price_observations (
@@ -303,6 +308,237 @@ def init_milestone3_schema(con: sqlite3.Connection) -> None:
     con.commit()
 
 
+def _table_sql(con: sqlite3.Connection, name: str) -> str:
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    return row['sql'] if row else ''
+
+
+def _columns(con: sqlite3.Connection, table: str) -> set[str]:
+    return {row['name'] for row in con.execute(f'PRAGMA table_info({table})')}
+
+
+def _add_column_if_missing(con: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    if column not in _columns(con, table):
+        con.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+
+def _repair_products_old_foreign_keys(con: sqlite3.Connection) -> None:
+    # Repair child tables whose FK target was rewritten during an older products rebuild.
+    broken = []
+    for table in ('price_observations', 'promotions', 'product_matches'):
+        try:
+            if any(row['table'] == 'products_old' for row in con.execute(f'PRAGMA foreign_key_list({table})')):
+                broken.append(table)
+        except sqlite3.Error:
+            continue
+    if not broken:
+        return
+    con.execute('PRAGMA foreign_keys=OFF')
+    if 'price_observations' in broken:
+        con.execute('ALTER TABLE price_observations RENAME TO price_observations_rebuild_old')
+        con.execute('''CREATE TABLE price_observations (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER REFERENCES runs(id),
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            price_incl_gst REAL,
+            availability TEXT,
+            observed_at TEXT NOT NULL
+        )''')
+        con.execute('''INSERT INTO price_observations(id, run_id, product_id, price_incl_gst, availability, observed_at)
+            SELECT id, run_id, product_id, price_incl_gst, availability, observed_at FROM price_observations_rebuild_old''')
+        con.execute('DROP TABLE price_observations_rebuild_old')
+    if 'promotions' in broken:
+        con.execute('ALTER TABLE promotions RENAME TO promotions_rebuild_old')
+        con.execute('''CREATE TABLE promotions (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            retailer_id INTEGER NOT NULL REFERENCES retailers(id),
+            page_id INTEGER REFERENCES pages_visited(id),
+            source_page_url TEXT NOT NULL,
+            product_id INTEGER REFERENCES products(id),
+            product_name TEXT NOT NULL,
+            brand TEXT,
+            barcode TEXT,
+            product_url TEXT,
+            regular_price REAL,
+            sale_price REAL,
+            discount_text TEXT,
+            discount_percent REAL,
+            promo_text TEXT,
+            start_date TEXT,
+            end_date TEXT,
+            currency TEXT,
+            evidence_text TEXT,
+            created_at TEXT NOT NULL
+        )''')
+        con.execute('''INSERT INTO promotions(
+            id, run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
+            regular_price, sale_price, discount_text, discount_percent, promo_text, start_date, end_date, currency, evidence_text, created_at
+        ) SELECT id, run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
+            regular_price, sale_price, discount_text, discount_percent, promo_text, start_date, end_date, currency, evidence_text, created_at
+        FROM promotions_rebuild_old''')
+        con.execute('DROP TABLE promotions_rebuild_old')
+    if 'product_matches' in broken:
+        con.execute('ALTER TABLE product_matches RENAME TO product_matches_rebuild_old')
+        con.execute('''CREATE TABLE product_matches (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            competitor_product_id INTEGER NOT NULL REFERENCES products(id),
+            ws_product_id INTEGER REFERENCES products(id),
+            method TEXT NOT NULL CHECK(method IN ('barcode', 'mpn', 'name')),
+            confidence REAL NOT NULL,
+            status TEXT NOT NULL,
+            evidence TEXT,
+            reviewed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            match_type TEXT,
+            price_source TEXT,
+            competitor_price_incl_gst REAL,
+            ws_price_incl_gst REAL,
+            price_confidence REAL,
+            shelf_price_delta REAL,
+            competitor_unit_price REAL,
+            ws_unit_price REAL,
+            unit_type TEXT,
+            unit_price_delta REAL,
+            brand_segment TEXT
+        )''')
+        con.execute('''INSERT INTO product_matches(
+            id, run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence, reviewed, created_at,
+            match_type, price_source, competitor_price_incl_gst, ws_price_incl_gst, price_confidence,
+            shelf_price_delta, competitor_unit_price, ws_unit_price, unit_type, unit_price_delta, brand_segment
+        ) SELECT id, run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence, reviewed, created_at,
+            match_type, price_source, competitor_price_incl_gst, ws_price_incl_gst, price_confidence,
+            shelf_price_delta, competitor_unit_price, ws_unit_price, unit_type, unit_price_delta, brand_segment
+        FROM product_matches_rebuild_old''')
+        con.execute('DROP TABLE product_matches_rebuild_old')
+    con.execute('PRAGMA foreign_keys=ON')
+    con.commit()
+
+
+def init_search_schema(con: sqlite3.Connection) -> None:
+    """Additive/migrating schema for Tavily search-based WS candidates."""
+    product_sql = _table_sql(con, 'products')
+    needs_rebuild = bool(product_sql) and (
+        "'search'" not in product_sql or 'UNIQUE(retailer_id, product_url)' in product_sql.replace('\n', ' ')
+    )
+    if needs_rebuild:
+        con.execute('PRAGMA foreign_keys=OFF')
+        con.execute('PRAGMA legacy_alter_table=ON')
+        con.execute('ALTER TABLE products RENAME TO products_old')
+        con.execute(
+            """
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY,
+                retailer_id INTEGER NOT NULL REFERENCES retailers(id),
+                product_url TEXT,
+                product_code TEXT,
+                name TEXT NOT NULL,
+                brand TEXT,
+                sku TEXT,
+                gtin_raw TEXT,
+                gtin13 TEXT,
+                mpn TEXT,
+                price REAL,
+                currency TEXT,
+                availability TEXT,
+                source TEXT NOT NULL CHECK(source IN ('jsonld', 'manual_csv', 'search')),
+                jsonld_json TEXT,
+                evidence_text TEXT,
+                source_date TEXT,
+                source_metadata_json TEXT,
+                brand_segment TEXT,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE(retailer_id, product_url, source)
+            )
+            """
+        )
+        old_cols = _columns(con, 'products_old')
+        base_cols = [
+            'id','retailer_id','product_url','product_code','name','brand','sku','gtin_raw','gtin13','mpn',
+            'price','currency','availability','source','jsonld_json','first_seen_at','last_seen_at'
+        ]
+        select_cols = [c if c in old_cols else f'NULL AS {c}' for c in base_cols]
+        con.execute(
+            f"INSERT INTO products({', '.join(base_cols)}) SELECT {', '.join(select_cols)} FROM products_old"
+        )
+        con.execute('DROP TABLE products_old')
+        con.execute('PRAGMA legacy_alter_table=OFF')
+        con.execute('PRAGMA foreign_keys=ON')
+    else:
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY,
+                retailer_id INTEGER NOT NULL REFERENCES retailers(id),
+                product_url TEXT,
+                product_code TEXT,
+                name TEXT NOT NULL,
+                brand TEXT,
+                sku TEXT,
+                gtin_raw TEXT,
+                gtin13 TEXT,
+                mpn TEXT,
+                price REAL,
+                currency TEXT,
+                availability TEXT,
+                source TEXT NOT NULL CHECK(source IN ('jsonld', 'manual_csv', 'search')),
+                jsonld_json TEXT,
+                evidence_text TEXT,
+                source_date TEXT,
+                source_metadata_json TEXT,
+                brand_segment TEXT,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE(retailer_id, product_url, source)
+            )
+            """
+        )
+    for column, definition in [
+        ('evidence_text', 'TEXT'),
+        ('source_date', 'TEXT'),
+        ('source_metadata_json', 'TEXT'),
+        ('brand_segment', 'TEXT'),
+    ]:
+        _add_column_if_missing(con, 'products', column, definition)
+
+    for column, definition in [
+        ('match_type', 'TEXT'),
+        ('price_source', 'TEXT'),
+        ('competitor_price_incl_gst', 'REAL'),
+        ('ws_price_incl_gst', 'REAL'),
+        ('price_confidence', 'REAL'),
+        ('shelf_price_delta', 'REAL'),
+        ('competitor_unit_price', 'REAL'),
+        ('ws_unit_price', 'REAL'),
+        ('unit_type', 'TEXT'),
+        ('unit_price_delta', 'REAL'),
+        ('brand_segment', 'TEXT'),
+    ]:
+        _add_column_if_missing(con, 'product_matches', column, definition)
+
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS search_queries (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            competitor_product_id INTEGER NOT NULL REFERENCES products(id),
+            query TEXT NOT NULL,
+            query_number INTEGER NOT NULL,
+            credits_reported REAL,
+            credits_estimated REAL,
+            results_count INTEGER,
+            product_results_count INTEGER,
+            response_path TEXT,
+            cache_hit INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _repair_products_old_foreign_keys(con)
+    con.commit()
+
+
 def insert_extraction_reject(
     con: sqlite3.Connection,
     run_id: int,
@@ -390,16 +626,17 @@ def insert_service(con: sqlite3.Connection, run_id: int, retailer_id: int, page_
 def upsert_product(con: sqlite3.Connection, retailer_id: int, item: dict[str, Any]) -> int:
     now = utc_now()
     product_url = item.get('product_url')
+    source = item.get('source') or 'jsonld'
     existing = None
     if product_url:
         existing = con.execute(
-            'SELECT id, first_seen_at FROM products WHERE retailer_id=? AND product_url=?',
-            (retailer_id, product_url),
+            'SELECT id, first_seen_at FROM products WHERE retailer_id=? AND product_url=? AND source=?',
+            (retailer_id, product_url, source),
         ).fetchone()
     if existing is None and item.get('gtin13'):
         existing = con.execute(
-            'SELECT id, first_seen_at FROM products WHERE retailer_id=? AND gtin13=? AND product_url IS NULL',
-            (retailer_id, item.get('gtin13')),
+            'SELECT id, first_seen_at FROM products WHERE retailer_id=? AND gtin13=? AND source=? AND product_url IS NULL',
+            (retailer_id, item.get('gtin13'), source),
         ).fetchone()
     values = (
         retailer_id,
@@ -414,8 +651,12 @@ def upsert_product(con: sqlite3.Connection, retailer_id: int, item: dict[str, An
         item.get('price'),
         item.get('currency'),
         item.get('availability'),
-        item.get('source'),
+        source,
         item.get('jsonld_json'),
+        item.get('evidence_text'),
+        item.get('source_date'),
+        item.get('source_metadata_json'),
+        item.get('brand_segment'),
         now,
     )
     if existing:
@@ -423,7 +664,8 @@ def upsert_product(con: sqlite3.Connection, retailer_id: int, item: dict[str, An
         con.execute(
             """
             UPDATE products SET product_url=?, product_code=?, name=?, brand=?, sku=?, gtin_raw=?, gtin13=?, mpn=?,
-                price=?, currency=?, availability=?, source=?, jsonld_json=?, last_seen_at=?
+                price=?, currency=?, availability=?, source=?, jsonld_json=?, evidence_text=?, source_date=?,
+                source_metadata_json=?, brand_segment=?, last_seen_at=?
             WHERE id=?
             """,
             values[1:] + (product_id,),
@@ -432,15 +674,15 @@ def upsert_product(con: sqlite3.Connection, retailer_id: int, item: dict[str, An
         cur = con.execute(
             """
             INSERT INTO products(retailer_id, product_url, product_code, name, brand, sku, gtin_raw, gtin13, mpn,
-                price, currency, availability, source, jsonld_json, first_seen_at, last_seen_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                price, currency, availability, source, jsonld_json, evidence_text, source_date, source_metadata_json,
+                brand_segment, first_seen_at, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values + (now,),
         )
         product_id = int(cur.lastrowid)
     con.commit()
     return product_id
-
 
 def insert_price_observation(
     con: sqlite3.Connection,
@@ -469,13 +711,24 @@ def insert_product_match(
     confidence: float,
     status: str,
     evidence: str,
+    details: dict[str, Any] | None = None,
 ) -> int:
+    details = details or {}
     cur = con.execute(
         """
-        INSERT INTO product_matches(run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence, reviewed, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO product_matches(
+            run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence, reviewed, created_at,
+            match_type, price_source, competitor_price_incl_gst, ws_price_incl_gst, price_confidence,
+            shelf_price_delta, competitor_unit_price, ws_unit_price, unit_type, unit_price_delta, brand_segment
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence[:2000], utc_now()),
+        (
+            run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence[:2000], utc_now(),
+            details.get('match_type'), details.get('price_source'), details.get('competitor_price_incl_gst'),
+            details.get('ws_price_incl_gst'), details.get('price_confidence'), details.get('shelf_price_delta'),
+            details.get('competitor_unit_price'), details.get('ws_unit_price'), details.get('unit_type'),
+            details.get('unit_price_delta'), details.get('brand_segment'),
+        ),
     )
     con.commit()
     return int(cur.lastrowid)

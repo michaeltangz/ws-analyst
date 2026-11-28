@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import sqlite3
 from typing import Any
 
+from .brands import brand_segment, is_house_brand
 from .db import insert_product_match
 
 
@@ -14,8 +16,34 @@ def norm_text(value: str | None) -> str:
 
 def name_tokens(value: str | None) -> set[str]:
     tokens = set(re.findall(r'[a-z0-9]+', (value or '').lower()))
-    stop = {'the', 'and', 'for', 'with', 'pack', 'each', 'box', 'new', 'nz'}
-    return {t for t in tokens if len(t) > 1 and t not in stop}
+    stop = {'the', 'and', 'for', 'with', 'pack', 'each', 'box', 'new', 'nz', 'officemax', 'warehouse', 'stationery', 'ws', 'of'}
+    normalized = set()
+    for token in tokens:
+        if len(token) <= 1 or token in stop:
+            continue
+        if len(token) > 3 and token.endswith('s') and not token.endswith('ss'):
+            token = token[:-1]
+        normalized.add(token)
+    return normalized
+
+
+def dimension_keys(value: str | None) -> set[str]:
+    text = (value or '').lower()
+    keys = set()
+    for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text):
+        sides = sorted([float(match.group(1)), float(match.group(2))])
+        fmt = lambda v: str(int(v)) if v.is_integer() else str(v)
+        keys.add(f'{fmt(sides[0])}x{fmt(sides[1])}mm')
+    without_multi = re.sub(r'\b\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*mm\b', ' ', text)
+    for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*mm\b', without_multi):
+        keys.add(f'{match.group(1)}mm')
+    return keys
+
+
+def measurement_incompatible(a: str | None, b: str | None) -> bool:
+    da, db = dimension_keys(a), dimension_keys(b)
+    # Pack counts may differ for equivalent products, but physical mm dimensions should not.
+    return bool(da and db and not (da & db))
 
 
 def name_similarity(a: str | None, b: str | None, brand_a: str | None = None, brand_b: str | None = None) -> float:
@@ -25,15 +53,43 @@ def name_similarity(a: str | None, b: str | None, brand_a: str | None = None, br
     jaccard = len(ta & tb) / len(ta | tb)
     seq = difflib.SequenceMatcher(None, ' '.join(sorted(ta)), ' '.join(sorted(tb))).ratio()
     score = (jaccard * 0.55) + (seq * 0.45)
-    if brand_a and brand_b and norm_text(brand_a) == norm_text(brand_b):
+    if brand_a and brand_b and is_house_brand(brand_a, a) and is_house_brand(brand_b, b):
+        # House-brand equivalents should not be penalized merely because one says
+        # OfficeMax and the other says WS/Warehouse Stationery.
+        score = min(1.0, score + 0.05)
+    elif brand_a and brand_b and norm_text(brand_a) == norm_text(brand_b):
         score = min(1.0, score + 0.08)
     elif brand_a and brand_b and norm_text(brand_a) != norm_text(brand_b):
         score = max(0.0, score - 0.10)
+    if dimension_keys(a) and dimension_keys(b) and dimension_keys(a) & dimension_keys(b):
+        score = min(1.0, score + 0.06)
+    if measurement_incompatible(a, b):
+        score = min(score, 0.45)
     return round(score, 4)
 
 
 def rows_for_retailer(con: sqlite3.Connection, retailer_id: int) -> list[sqlite3.Row]:
     return list(con.execute('SELECT * FROM products WHERE retailer_id=? ORDER BY id', (retailer_id,)))
+
+
+def _dedupe_key(row: sqlite3.Row) -> str:
+    if row['gtin13']:
+        return 'gtin:' + row['gtin13']
+    if row['product_url']:
+        return 'url:' + row['product_url'].split('?', 1)[0].rstrip('/').lower()
+    return 'name:' + norm_text(row['name'])
+
+
+def dedupe_ws_rows(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Prefer hand-checked/JSON-LD rows over indirect search rows for the same physical product."""
+    rank = {'manual_csv': 0, 'jsonld': 1, 'search': 2}
+    chosen: dict[str, sqlite3.Row] = {}
+    for row in rows:
+        key = _dedupe_key(row)
+        old = chosen.get(key)
+        if old is None or (rank.get(row['source'], 9), int(row['id'])) < (rank.get(old['source'], 9), int(old['id'])):
+            chosen[key] = row
+    return sorted(chosen.values(), key=lambda r: int(r['id']))
 
 
 def exact_barcode_match(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> sqlite3.Row | None:
@@ -66,10 +122,134 @@ def best_name_matches(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> list[tup
     return scored
 
 
+def parse_quantity(name: str | None) -> tuple[float, str] | None:
+    """Return a rough comparison quantity: metres, sheets/pages, or items in pack."""
+    text = (name or '').lower()
+    if not text:
+        return None
+    pack = re.search(r'\b(?:carton|box|pack|pkt)\s+of\s+(\d+(?:\.\d+)?)\b', text)
+    if not pack:
+        pack = re.search(r'\b(\d+(?:\.\d+)?)\s?(?:pack|pcs|pieces)\b', text)
+    pack_count = float(pack.group(1)) if pack else 1.0
+    metre_matches = re.findall(r'(?<![a-z0-9])(\d+(?:\.\d+)?)\s?m\b', text)
+    if metre_matches:
+        # Use the final metre measurement: in "18mm x 33m" that is length, and it avoids
+        # misreading a leading brand such as 3M as a measurement. Multiply by pack count
+        # so a 6-pack of 100m tape is compared per metre over 600m.
+        return float(metre_matches[-1]) * pack_count, 'metre'
+    sheet = re.search(r'\b(\d+(?:\.\d+)?)\s?(sheet|sheets)\b', text)
+    if sheet:
+        return float(sheet.group(1)) * pack_count, 'sheet'
+    page = re.search(r'\b(\d+(?:\.\d+)?)\s?(page|pages)\b', text)
+    if page:
+        return float(page.group(1)) * pack_count, 'page'
+    if pack:
+        return pack_count, 'item'
+    return None
+
+def unit_price(price: float | None, name: str | None) -> tuple[float | None, str | None]:
+    quantity = parse_quantity(name)
+    if price is None or quantity is None or quantity[0] == 0:
+        return None, quantity[1] if quantity else None
+    return round(float(price) / quantity[0], 6), quantity[1]
+
+
+def price_metadata(row: sqlite3.Row) -> tuple[str, float]:
+    source = row['source'] or 'none'
+    if row['price'] is None:
+        return 'none', 0.0
+    if source == 'manual_csv':
+        return source, 0.95
+    if source == 'jsonld':
+        return source, 0.90
+    if source == 'search':
+        confidence = 0.65
+        try:
+            metadata = json.loads(row['source_metadata_json'] or '{}')
+            confidence = float(metadata.get('price_confidence') or confidence)
+        except Exception:
+            pass
+        return source, confidence
+    return source, 0.50
+
+
+def search_price_ambiguous(row: sqlite3.Row) -> bool:
+    if row['source'] != 'search':
+        return False
+    try:
+        return bool(json.loads(row['source_metadata_json'] or '{}').get('price_ambiguous'))
+    except Exception:
+        return False
+
+
+def match_brand_segment(comp: sqlite3.Row, ws_row: sqlite3.Row | None) -> str:
+    if is_house_brand(comp['brand'], comp['name']) or (ws_row is not None and is_house_brand(ws_row['brand'], ws_row['name'])):
+        return 'house_brand'
+    return brand_segment(comp['brand'], comp['name'])
+
+
+def match_details(comp: sqlite3.Row, ws_row: sqlite3.Row | None, match_type: str | None) -> dict[str, Any]:
+    comp_price = float(comp['price']) if comp['price'] is not None else None
+    ws_price = float(ws_row['price']) if ws_row is not None and ws_row['price'] is not None else None
+    price_source, price_confidence = price_metadata(ws_row) if ws_row is not None else ('none', 0.0)
+    comp_unit, comp_unit_type = unit_price(comp_price, comp['name'])
+    ws_unit, ws_unit_type = unit_price(ws_price, ws_row['name'] if ws_row is not None else None)
+    unit_type = comp_unit_type if comp_unit_type == ws_unit_type else None
+    comp_unit_cmp = comp_unit if unit_type else None
+    ws_unit_cmp = ws_unit if unit_type else None
+    return {
+        'match_type': match_type,
+        'price_source': price_source if ws_price is not None else 'none',
+        'competitor_price_incl_gst': comp_price,
+        'ws_price_incl_gst': ws_price,
+        'price_confidence': price_confidence if ws_price is not None else 0.0,
+        'shelf_price_delta': round(ws_price - comp_price, 4) if ws_price is not None and comp_price is not None else None,
+        'competitor_unit_price': comp_unit_cmp,
+        'ws_unit_price': ws_unit_cmp,
+        'unit_type': unit_type,
+        'unit_price_delta': round(ws_unit_cmp - comp_unit_cmp, 6) if ws_unit_cmp is not None and comp_unit_cmp is not None else None,
+        'brand_segment': match_brand_segment(comp, ws_row),
+    }
+
+
+def price_evidence(details: dict[str, Any]) -> str:
+    parts = []
+    if details.get('competitor_price_incl_gst') is not None or details.get('ws_price_incl_gst') is not None:
+        parts.append(
+            f"shelf comp={details.get('competitor_price_incl_gst')} ws={details.get('ws_price_incl_gst')} "
+            f"delta={details.get('shelf_price_delta')}"
+        )
+    if details.get('unit_type'):
+        parts.append(
+            f"unit/{details['unit_type']} comp={details.get('competitor_unit_price')} "
+            f"ws={details.get('ws_unit_price')} delta={details.get('unit_price_delta')}"
+        )
+    parts.append(f"price_source={details.get('price_source')} price_confidence={details.get('price_confidence')}")
+    return '; '.join(parts)
+
+
 def insert_no_source_match(con: sqlite3.Connection, run_id: int, comp: sqlite3.Row) -> None:
+    details = match_details(comp, None, None)
     insert_product_match(
         con, run_id, int(comp['id']), None, 'name', 0.0, 'no_ws_source',
-        'No WS product source was available; automated WS fetching was blocked/unavailable and no manual CSV rows matched.',
+        'No WS product source was available; automated WS fetching was blocked/unavailable and no manual/search rows matched.',
+        details,
+    )
+
+
+def insert_exact_match(
+    con: sqlite3.Connection,
+    run_id: int,
+    comp: sqlite3.Row,
+    row: sqlite3.Row,
+    method: str,
+    confidence: float,
+    evidence: str,
+) -> None:
+    details = match_details(comp, row, 'identical')
+    insert_product_match(
+        con, run_id, int(comp['id']), int(row['id']), method, confidence, 'auto_matched',
+        evidence + '; match_type=identical; ' + price_evidence(details), details,
     )
 
 
@@ -79,14 +259,26 @@ def run_matching(
     competitor_retailer_id: int,
     ws_retailer_id: int,
     config: dict[str, Any],
+    competitor_product_ids: set[int] | None = None,
+    ws_product_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     match_cfg = config['matching']
     auto_threshold = float(match_cfg['auto_threshold'])
     review_threshold = float(match_cfg['review_threshold'])
     close_delta = float(match_cfg['close_second_delta'])
     competitors = rows_for_retailer(con, competitor_retailer_id)
-    ws_rows = rows_for_retailer(con, ws_retailer_id)
-    summary: dict[str, Any] = {'competitor_products': len(competitors), 'ws_products': len(ws_rows), 'inserted': 0, 'auto_matched': 0, 'manual_review': 0, 'no_match': 0, 'no_ws_source': 0}
+    if competitor_product_ids is not None:
+        competitors = [row for row in competitors if int(row["id"]) in competitor_product_ids]
+    all_ws_rows = rows_for_retailer(con, ws_retailer_id)
+    if ws_product_ids is not None:
+        all_ws_rows = [row for row in all_ws_rows if int(row["id"]) in ws_product_ids]
+    ws_rows = dedupe_ws_rows(all_ws_rows)
+    summary: dict[str, Any] = {
+        'competitor_products': len(competitors), 'ws_products': len(all_ws_rows),
+        'ws_products_after_dedupe': len(ws_rows), 'inserted': 0, 'auto_matched': 0,
+        'manual_review': 0, 'no_match': 0, 'no_ws_source': 0, 'identical': 0, 'equivalent': 0,
+        'house_brand_segment': 0,
+    }
     for comp in competitors:
         if not ws_rows:
             insert_no_source_match(con, run_id, comp)
@@ -95,47 +287,68 @@ def run_matching(
             continue
         barcode_row = exact_barcode_match(comp, ws_rows)
         if barcode_row is not None:
-            insert_product_match(
-                con, run_id, int(comp['id']), int(barcode_row['id']), 'barcode', 1.0, 'auto_matched',
+            details = match_details(comp, barcode_row, 'identical')
+            insert_exact_match(
+                con, run_id, comp, barcode_row, 'barcode', 1.0,
                 f"Exact normalized GTIN-13 match: {comp['gtin13']}",
             )
             summary['inserted'] += 1
             summary['auto_matched'] += 1
+            summary['identical'] += 1
+            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
             continue
         mpn_row = exact_mpn_match(comp, ws_rows)
         if mpn_row is not None:
-            insert_product_match(
-                con, run_id, int(comp['id']), int(mpn_row['id']), 'mpn', 0.95, 'auto_matched',
+            details = match_details(comp, mpn_row, 'identical')
+            insert_exact_match(
+                con, run_id, comp, mpn_row, 'mpn', 0.95,
                 'Exact normalized brand + MPN match',
             )
             summary['inserted'] += 1
             summary['auto_matched'] += 1
+            summary['identical'] += 1
+            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
             continue
         scored = best_name_matches(comp, ws_rows)
         if not scored or scored[0][1] < review_threshold:
             best = scored[0] if scored else (None, 0.0)
-            ws_id = int(best[0]['id']) if best[0] is not None else None
+            ws_row = best[0]
+            ws_id = int(ws_row['id']) if ws_row is not None else None
+            details = match_details(comp, ws_row, 'equivalent')
             insert_product_match(
                 con, run_id, int(comp['id']), ws_id, 'name', float(best[1]), 'no_match',
-                f"Best name similarity {best[1]:.3f} is below review threshold {review_threshold:.2f}",
+                f"Best name similarity {best[1]:.3f} is below review threshold {review_threshold:.2f}; match_type=equivalent; {price_evidence(details)}",
+                details,
             )
             summary['inserted'] += 1
             summary['no_match'] += 1
+            summary['equivalent'] += 1
+            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
             continue
         top_row, top_score = scored[0]
         second_score = scored[1][1] if len(scored) > 1 else 0.0
         close_second = (top_score - second_score) <= close_delta
-        if top_score >= auto_threshold and not close_second:
+        details = match_details(comp, top_row, 'equivalent')
+        no_search_price = top_row['source'] == 'search' and top_row['price'] is None
+        ambiguous_search_price = search_price_ambiguous(top_row)
+        if top_score >= auto_threshold and not close_second and not no_search_price and not ambiguous_search_price:
             status = 'auto_matched'
         else:
             status = 'manual_review'
         evidence = (
             f"Name similarity {top_score:.3f}; second-best {second_score:.3f}; "
-            f"competitor='{comp['name']}' WS='{top_row['name']}'"
+            f"competitor='{comp['name']}' WS='{top_row['name']}'; match_type=equivalent"
         )
         if close_second:
             evidence += '; close second candidate forced manual review'
-        insert_product_match(con, run_id, int(comp['id']), int(top_row['id']), 'name', float(top_score), status, evidence)
+        if no_search_price:
+            evidence += '; search result had no price, forced manual review'
+        if ambiguous_search_price:
+            evidence += '; search price was ambiguous, forced manual review'
+        evidence += '; ' + price_evidence(details)
+        insert_product_match(con, run_id, int(comp['id']), int(top_row['id']), 'name', float(top_score), status, evidence, details)
         summary['inserted'] += 1
         summary[status] += 1
+        summary['equivalent'] += 1
+        summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
     return summary

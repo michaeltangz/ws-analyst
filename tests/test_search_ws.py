@@ -1,0 +1,122 @@
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+
+from ws_analyst.db import connect, create_run, init_db, insert_price_observation, upsert_product, upsert_retailers
+from ws_analyst.matching import parse_quantity, run_matching, unit_price
+from ws_analyst.search_ws import (
+    build_search_queries,
+    compare_manual_search_prices,
+    is_ws_product_url,
+    parse_snippet_price,
+    store_search_result,
+    extract_sitemap_price_mentions,
+)
+
+
+class SearchWsTests(unittest.TestCase):
+    def test_house_brand_dropped_and_real_brand_kept(self):
+        q1, q2 = build_search_queries('OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'OFFICEMAX')
+        self.assertNotIn('officemax', q1.lower())
+        self.assertIn('medium duty packaging tape', q1)
+        self.assertIn('48mm', q1)
+        self.assertIn('100m', q1)
+        self.assertNotIn('carton', q2)
+        q1_brand, _ = build_search_queries('3M Scotch Tape 18mm x 33m', '3M')
+        self.assertTrue(q1_brand.startswith('3M '))
+        self.assertNotIn(' 3m ', q1_brand.lower() + ' ')
+
+    def test_price_parsing_and_url_filter(self):
+        parsed = parse_snippet_price('WS Tape', 'Was $8.99, now $5.99 incl GST')
+        self.assertEqual(parsed['price'], 5.99)
+        self.assertGreaterEqual(parsed['price_confidence'], 0.45)
+        self.assertIsNone(parse_snippet_price('Tape 48mm x 100m', 'no price')['price'])
+        self.assertIsNone(parse_snippet_price('Notebook', 'Free Delivery on orders over $85')['price'])
+        self.assertTrue(is_ws_product_url('https://www.warehousestationery.co.nz/p/foo/W123.html'))
+        self.assertFalse(is_ws_product_url('https://www.warehousestationery.co.nz/c/deals'))
+        self.assertFalse(is_ws_product_url('https://example.com/p/foo/W123.html'))
+
+    def test_quantity_and_unit_price(self):
+        self.assertEqual(parse_quantity('OfficeMax Tape 48mm x 100m'), (100.0, 'metre'))
+        self.assertEqual(parse_quantity('Hot Cups 400ml Carton of 500'), (500.0, 'item'))
+        self.assertEqual(parse_quantity('Notebook 200 Pages'), (200.0, 'page'))
+        price, unit = unit_price(10.0, 'Tape 48mm x 100m')
+        self.assertEqual(unit, 'metre')
+        self.assertAlmostEqual(price, 0.1)
+
+    def test_sitemap_snippet_mention_extracts_price_without_fetching(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False}})
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/clips', 'name': 'OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12',
+                'brand': 'OFFICEMAX', 'source': 'jsonld'
+            })
+            comp = con.execute('select * from products where id=?', (comp_id,)).fetchone()
+            results = [{'title': 'Pins & Clips', 'url': 'https://www.warehousestationery.co.nz/c/clips',
+                        'content': 'Foldback Clips 15mm 12 Pack $4.99 WS Foldback Clips 15mm. Metal Clip Magnetic 4 Pack $6.99'}]
+            urls = ['https://www.warehousestationery.co.nz/p/ws-foldback-clips-15mm-12-pack/W2213332.html']
+            found = extract_sitemap_price_mentions(comp, results, urls)
+            self.assertEqual(len(found), 1)
+            self.assertIn('foldback-clips-15mm-12-pack', found[0]['url'])
+            self.assertIn('$4.99', found[0]['content'])
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_search_storage_match_type_unit_prices_and_manual_comparison(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name))
+            init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape', 'name': 'OfficeMax Packaging Tape 48mm x 100m Clear',
+                'brand': 'OFFICEMAX', 'price': 5.62, 'source': 'jsonld'
+            })
+            run_id = create_run(con, notes='test')
+            comp = con.execute('select * from products where id=?', (comp_id,)).fetchone()
+            result = {
+                'title': 'WS Packaging Tape 48mm x 100m Clear',
+                'url': 'https://www.warehousestationery.co.nz/p/ws-packaging-tape-48mm-x-100m-clear/W123.html',
+                'content': 'Now $6.00 incl GST',
+                'score': 0.9,
+                '_rank': 1,
+            }
+            search_id = store_search_result(con, run_id, ids['warehousestationery'], comp, 'packaging tape 48mm 100m', 1, result)
+            manual_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': result['url'], 'name': 'WS Packaging Tape 48mm x 100m Clear', 'brand': 'WS',
+                'price': 6.00, 'source': 'manual_csv'
+            })
+            self.assertNotEqual(search_id, manual_id)  # same URL can coexist across evidence sources
+            config = {'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05}}
+            summary = run_matching(con, run_id, ids['officemax'], ids['warehousestationery'], config)
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(row['match_type'], 'equivalent')
+            self.assertEqual(row['brand_segment'], 'house_brand')
+            self.assertEqual(row['price_source'], 'manual_csv')  # manual source preferred over duplicate search row
+            self.assertEqual(row['unit_type'], 'metre')
+            self.assertIsNotNone(row['competitor_unit_price'])
+            self.assertIsNotNone(row['ws_unit_price'])
+            comparison = compare_manual_search_prices(con, ids['warehousestationery'])
+            self.assertEqual(comparison['counts']['compared'], 1)
+            self.assertEqual(comparison['counts']['matches'], 1)
+            self.assertGreaterEqual(summary['auto_matched'], 0)
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -24,7 +24,10 @@ def load_environment() -> dict[str, str]:
     missing = [name for name in required if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f'Missing required environment variables: {", ".join(missing)}')
-    return {name: os.environ[name] for name in required}
+    values = {name: os.environ[name] for name in required}
+    if os.environ.get('TAVILY_API_KEY'):
+        values['TAVILY_API_KEY'] = os.environ['TAVILY_API_KEY']
+    return values
 
 
 def ensure_data_dirs() -> None:
