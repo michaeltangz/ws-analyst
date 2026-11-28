@@ -44,6 +44,13 @@ class ReviewFailure(BaseModel):
     supporting_evidence_refs: list[str] = Field(default_factory=list)
     writer_fixable: bool = True
 
+    @model_validator(mode='after')
+    def failure_must_require_correction(self):
+        text = f'{self.failure_reason} {self.required_correction}'.lower()
+        if 'no correction needed' in text or 'not a failure' in text or 'no failure here' in text:
+            raise ValueError('review failure entries must identify an actual failure requiring correction')
+        return self
+
 
 class ReviewResult(BaseModel):
     status: Literal['pass', 'fail']

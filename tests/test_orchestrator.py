@@ -1,8 +1,8 @@
 import unittest
 
-from ws_analyst.agent_contracts import ReviewResult
+from ws_analyst.agent_contracts import ReviewFailure, ReviewResult
 from ws_analyst.analysis import extract_writer_owned_review_text, stamp_unreviewed_brief, validate_review_output
-from ws_analyst.orchestrator import deterministic_comparison_text, invariant_counts
+from ws_analyst.orchestrator import brief_filename_for_step, deterministic_comparison_text, invariant_counts
 
 
 class OrchestratorTests(unittest.TestCase):
@@ -79,9 +79,26 @@ appendix
         self.assertIn('**UNREVIEWED: reviewer error**', stamped.splitlines()[2])
         self.assertIn('UnexpectedModelBehavior: token limit', stamped)
 
+
+    def test_diagnostic_briefs_use_separate_filenames(self):
+        self.assertEqual(brief_filename_for_step('dev_replay'), 'weekly_brief.md')
+        self.assertEqual(brief_filename_for_step('analysis_writer_reviewer'), 'weekly_brief.md')
+        self.assertEqual(
+            brief_filename_for_step('writer_contract_eval_1'),
+            'weekly_brief.writer_contract_eval_1.md',
+        )
+
     def test_fail_status_requires_failure_details(self):
         with self.assertRaises(ValueError):
             ReviewResult(status='fail', claims_checked=1, failures=[])
+
+
+    def test_review_failure_cannot_say_no_correction_needed(self):
+        with self.assertRaises(ValueError):
+            ReviewFailure(
+                section='summary', claim='x', failure_reason='This is not a failure per the rules.',
+                required_correction='No correction needed', writer_fixable=False,
+            )
 
     def test_review_status_must_match_failures(self):
         validate_review_output(ReviewResult(status='pass', claims_checked=1, failures=[]))
@@ -118,10 +135,14 @@ class ReviewerFailureLoopTests(unittest.TestCase):
             'gaps_possible': [1] * 10, 'different_material_alternatives': [1] * 2,
             'promotion_pushes': [1] * 25,
         }
-        prose = BriefProse(
-            summary='WS is cheaper on foldback clips.',
-            recommendations=['check clips', 'check boards', 'check gaps'],
-        )
+        prose = BriefProse.model_validate({
+            'summary_sentences': [{'text': 'WS is cheaper on foldback clips.', 'fact_ids': ['PG1']}],
+            'recommendations': [
+                {'text': 'check clips', 'fact_ids': ['PG1']},
+                {'text': 'check boards', 'fact_ids': ['CG1']},
+                {'text': 'check gaps', 'fact_ids': ['PO1']},
+            ],
+        })
         writer_calls = []
         review_calls = []
 
@@ -130,7 +151,7 @@ class ReviewerFailureLoopTests(unittest.TestCase):
             return prose, 0.0, {'input': 1, 'output': 1}
 
         def fake_write(*args, **kwargs):
-            return '/tmp/false-claim-brief.md', prose.summary
+            return '/tmp/false-claim-brief.md', prose.summary_sentences[0].text
 
         def fake_review(*args, **kwargs):
             brief_text = args[3]
@@ -181,10 +202,14 @@ class ReviewerMalfunctionTests(unittest.TestCase):
             'gaps_possible': [1] * 10, 'different_material_alternatives': [1] * 2,
             'promotion_pushes': [1] * 25,
         }
-        prose = BriefProse(
-            summary='Qualitatively supported summary.',
-            recommendations=['check clips', 'check boards', 'check gaps'],
-        )
+        prose = BriefProse.model_validate({
+            'summary_sentences': [{'text': 'Qualitatively supported summary.', 'fact_ids': ['PC1']}],
+            'recommendations': [
+                {'text': 'check clips', 'fact_ids': ['PG1']},
+                {'text': 'check boards', 'fact_ids': ['CG1']},
+                {'text': 'check gaps', 'fact_ids': ['PO1']},
+            ],
+        })
         writer_calls = []
         write_calls = []
 
@@ -194,7 +219,7 @@ class ReviewerMalfunctionTests(unittest.TestCase):
 
         def fake_write(*args, **kwargs):
             write_calls.append(kwargs)
-            return '/tmp/unreviewed-brief.md', prose.summary
+            return '/tmp/unreviewed-brief.md', prose.summary_sentences[0].text
 
         def broken_review(*args, **kwargs):
             raise RuntimeError('model token limit exceeded before any response was generated')

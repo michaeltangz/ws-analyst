@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -92,6 +93,13 @@ def review_feedback_lines(failures) -> list[str]:
     ]
 
 
+def brief_filename_for_step(step_key: str) -> str:
+    if step_key in {'dev_replay', 'analysis_writer_reviewer'}:
+        return 'weekly_brief.md'
+    safe_key = re.sub(r'[^A-Za-z0-9_.-]+', '_', step_key)[:100]
+    return f'weekly_brief.{safe_key}.md'
+
+
 def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: str = 'dev_replay') -> WeeklyRunResult:
     """Run the deterministic run-18 regression using saved match judgments.
 
@@ -118,6 +126,7 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
     if mode_label == 'dev_replay':
         details.update({'collection': 'not_performed', 'tavily': 'not_called'})
     artifact_ref: str | None = None
+    brief_filename = brief_filename_for_step(step_key)
 
     try:
         current_step = 'analysis'
@@ -139,14 +148,14 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
             add_usage(totals, writer_usage)
             completed.append(f'writer_round_{review_round}')
             current_step = f'deterministic_render_validate_round_{review_round}'
-            brief_path, brief_text = write_validated_brief(con, run_id, analysis, prose, env, DATA_DIR, total_cost, record_report=False)
+            brief_path, brief_text = write_validated_brief(con, run_id, analysis, prose, env, DATA_DIR, total_cost, record_report=False, output_filename=brief_filename)
             completed.append(f'deterministic_render_validate_round_{review_round}')
 
             current_step = f'reviewer_attempt_{review_round}'
             review_attempts = review_round
             try:
                 review, review_cost, review_usage = review_brief(
-                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
+                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round, prose=prose,
                 )
             except Exception as exc:
                 # A reviewer/model malfunction is not evidence that the brief is wrong.
@@ -159,7 +168,7 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
                 reason = f'{type(exc).__name__}: {str(exc)[:240]}'
                 brief_path, brief_text = write_validated_brief(
                     con, run_id, analysis, prose, env, DATA_DIR, total_cost,
-                    record_report=False, unreviewed_reason=reason,
+                    record_report=False, unreviewed_reason=reason, output_filename=brief_filename,
                 )
                 break
             total_cost += float(review_cost or 0.0)

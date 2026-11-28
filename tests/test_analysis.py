@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.analysis import BriefProse, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload
+from ws_analyst.analysis import BriefProse, CitedProseText, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload, writer_facts
 from ws_analyst.db import create_run, init_db, insert_promotion, upsert_retailers
 
 
@@ -23,19 +23,68 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(unit_label('packaging tape', 'metre', 'unit'), '$/m')
 
 
-    def test_writer_prose_rejects_numbers_and_tables(self):
-        prose, errors = validate_writer_prose_payload({
-            'summary': 'Competitor pricing is sharp.',
-            'recommendations': ['Review clips', 'Check gaps', 'Resolve manual rows'],
+    def writer_facts_fixture(self):
+        return [
+            {'id': 'PC1', 'type': 'pushed_cluster', 'wording_basis': 'whiteboards are the largest pushed cluster'},
+            {'id': 'PO1', 'type': 'possible_gap', 'product': 'OfficeMax Memo Cube Refill', 'wording_basis': 'POSSIBLE GAP — NOT CONFIRMED'},
+        ]
+
+    def cited(self, text, *ids):
+        return {'text': text, 'fact_ids': list(ids)}
+
+
+    def test_writer_facts_have_ids_types_and_separate_gap_labels(self):
+        facts = writer_facts({
+            'promotion_pushes': [{'product': 'OfficeMax Acrylic Whiteboard', 'promo_label': 'Promo'}],
+            'price_gaps': [], 'needs_checking': [], 'different_material_alternatives': [],
+            'gaps_confirmed': [{'product': 'confirmed product', 'reason': 'same type rejected'}],
+            'gaps_possible': [{'product': 'possible product', 'reason': 'unrelated items'}],
         })
+        by_type = {}
+        for fact in facts:
+            self.assertIn('id', fact)
+            self.assertIn('type', fact)
+            self.assertIn('wording_basis', fact)
+            by_type.setdefault(fact['type'], []).append(fact)
+        self.assertIn('CONFIRMED GAP', by_type['confirmed_gap'][0]['wording_basis'])
+        self.assertIn('POSSIBLE GAP — NOT CONFIRMED', by_type['possible_gap'][0]['wording_basis'])
+        self.assertNotEqual(by_type['confirmed_gap'][0]['id'], by_type['possible_gap'][0]['id'])
+
+    def test_writer_prose_rejects_numbers_tables_and_unknown_fact_ids(self):
+        facts = self.writer_facts_fixture()
+        prose, errors = validate_writer_prose_payload({
+            'summary_sentences': [self.cited('Whiteboards are the largest pushed cluster.', 'PC1')],
+            'recommendations': [self.cited('Review clips.', 'PC1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve manual rows.', 'PC1')],
+        }, facts)
         self.assertIsNotNone(prose)
         self.assertEqual(errors, [])
         prose, errors = validate_writer_prose_payload({
-            'summary': 'Prices are 13.0% off.',
-            'recommendations': ['Review clips', 'Check gaps', 'Resolve manual rows'],
-        })
+            'summary_sentences': [self.cited('Prices are 13.0% off.', 'PC1')],
+            'recommendations': [self.cited('Review clips.', 'PC1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve manual rows.', 'PC1')],
+        }, facts)
         self.assertIsNone(prose)
         self.assertTrue(errors)
+        prose, errors = validate_writer_prose_payload({
+            'summary_sentences': [self.cited('Whiteboards lead.', 'NOPE')],
+            'recommendations': [self.cited('Review clips.', 'PC1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve manual rows.', 'PC1')],
+        }, facts)
+        self.assertIsNone(prose)
+        self.assertIn('unknown fact_ids', errors[0])
+
+    def test_possible_gap_cannot_be_called_confirmed(self):
+        facts = self.writer_facts_fixture()
+        prose, errors = validate_writer_prose_payload({
+            'summary_sentences': [self.cited('The memo cube refill is a confirmed gap.', 'PO1')],
+            'recommendations': [self.cited('Review clips.', 'PC1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve rows.', 'PC1')],
+        }, facts)
+        self.assertIsNone(prose)
+        self.assertTrue(any('possible_gap' in e for e in errors))
+        prose, errors = validate_writer_prose_payload({
+            'summary_sentences': [self.cited('The memo cube refill is a possible gap, not confirmed.', 'PO1')],
+            'recommendations': [self.cited('Review clips.', 'PC1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve rows.', 'PC1')],
+        }, facts)
+        self.assertIsNotNone(prose)
+        self.assertEqual(errors, [])
 
     def test_deterministic_promotion_table_uses_incl_gst_and_no_false_discount(self):
         analysis = {
@@ -55,7 +104,7 @@ class AnalysisTests(unittest.TestCase):
             'gaps_confirmed': [], 'gaps_possible': [], 'different_material_alternatives': [],
             'needs_checking': [],
         }
-        prose = BriefProse(summary='Qualitative summary.', recommendations=['Review pricing.', 'Check gaps.', 'Resolve reviews.'])
+        prose = BriefProse(summary_sentences=[CitedProseText(text='Qualitative summary.', fact_ids=['PC1'])], recommendations=[CitedProseText(text='Review pricing.', fact_ids=['PG1']), CitedProseText(text='Check gaps.', fact_ids=['CG1']), CitedProseText(text='Resolve reviews.', fact_ids=['NC1'])])
         text = render_deterministic_brief(analysis, prose)
         self.assertIn('| [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 | n/a | n/a |', text)
         self.assertIn('none verified', text)

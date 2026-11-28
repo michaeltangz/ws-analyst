@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .db import utc_now
 from .agent_contracts import ReviewerInput, ReviewResult, WriterInput
@@ -305,17 +305,95 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
     return out
 
 
-def writer_payload(analysis: dict[str, Any]) -> dict[str, Any]:
-    payload = dict(analysis)
-    observations = payload.pop('promotion_observations', [])
-    payload['promotion_observation_count'] = len(observations)
-    payload['hit_score_note'] = analysis.get('hit_score')
-    return payload
+def push_cluster_name(product: str) -> str:
+    text = normalize_text(product)
+    if 'whiteboard' in text:
+        return 'whiteboards'
+    if 'memo cube' in text:
+        return 'memo cubes'
+    if 'coloured card' in text or 'colored card' in text:
+        return 'coloured card'
+    if 'foldback' in text:
+        return 'foldback clips'
+    if 'paper cup' in text or 'hot paper cups' in text:
+        return 'paper cups'
+    if 'first aid kit' in text:
+        return 'first aid kits'
+    if 'year planner' in text:
+        return 'year planners'
+    if 'packaging tape' in text:
+        return 'packaging tape'
+    if 'shorthand notebook' in text:
+        return 'shorthand notebooks'
+    return normalize_category(None, product)
+
+
+def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Structured, citable facts for Writer prose.
+
+    wording_basis is the exact evidentiary wording the Writer may rely on; prose
+    must not go beyond these statements.
+    """
+    facts: list[dict[str, Any]] = []
+    pushes = analysis.get('promotion_pushes', [])
+    clusters: dict[str, list[dict[str, Any]]] = {}
+    for item in pushes:
+        clusters.setdefault(push_cluster_name(item.get('product') or ''), []).append(item)
+    ordered = sorted(clusters.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    largest_size = len(ordered[0][1]) if ordered else 0
+    for index, (name, items) in enumerate(ordered, 1):
+        labels = sorted({str(x.get('promo_text') or x.get('promo_label') or '') for x in items if x.get('promo_text') or x.get('promo_label')})
+        label_text = f' Promotion text/labels include: {", ".join(labels)}.' if labels else ''
+        rank = 'the largest pushed cluster' if len(items) == largest_size else 'a pushed cluster'
+        facts.append({
+            'id': f'PC{index}', 'type': 'pushed_cluster', 'cluster': name,
+            'wording_basis': f'{name} are {rank}: {len(items)} of {len(pushes)} pushed OfficeMax items.{label_text}',
+        })
+    for index, item in enumerate(analysis.get('price_gaps', []), 1):
+        direction = "Warehouse Stationery's listed price is dearer than OfficeMax" if item.get('direction') == 'ws_dearer' else "Warehouse Stationery's listed price is cheaper than OfficeMax" if item.get('direction') == 'ws_cheaper' else "Warehouse Stationery's listed price and OfficeMax's price are equal"
+        facts.append({
+            'id': f'PG{index}', 'type': 'price_gap', 'product': item.get('product'),
+            'wording_basis': f'{direction} for {item.get("product")} versus {item.get("ws_candidate")} on a {item.get("unit_label") or item.get("basis")} basis; this is an accepted match.',
+        })
+    for index, item in enumerate(analysis.get('gaps_confirmed', []), 1):
+        facts.append({
+            'id': f'CG{index}', 'type': 'confirmed_gap', 'product': item.get('product'),
+            'wording_basis': f'CONFIRMED GAP: {item.get("product")}. Reason: {item.get("reason")}',
+        })
+    for index, item in enumerate(analysis.get('gaps_possible', []), 1):
+        facts.append({
+            'id': f'PO{index}', 'type': 'possible_gap', 'product': item.get('product'),
+            'wording_basis': f'POSSIBLE GAP — NOT CONFIRMED: {item.get("product")}. Reason: {item.get("reason")}',
+        })
+    for index, item in enumerate(analysis.get('different_material_alternatives', []), 1):
+        facts.append({
+            'id': f'MA{index}', 'type': 'material_alt', 'product': item.get('product'),
+            'wording_basis': f'DIFFERENT-MATERIAL ALTERNATIVE, not a confirmed gap: {item.get("product")}. Reason: {item.get("reason")}',
+        })
+    for index, item in enumerate(analysis.get('needs_checking', []), 1):
+        facts.append({
+            'id': f'NC{index}', 'type': 'needs_checking', 'product': item.get('product'),
+            'wording_basis': f'NEEDS CHECKING, not an accepted finding: {item.get("product")} versus {item.get("candidate")}. Reason: {item.get("manual_review_reason")}',
+        })
+    return facts
+
+
+class CitedProseText(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    fact_ids: list[str] = Field(min_length=1)
+
+    @model_validator(mode='after')
+    def fact_ids_must_exist(self, info):
+        valid = set((info.context or {}).get('valid_fact_ids') or [])
+        unknown = [fact_id for fact_id in self.fact_ids if valid and fact_id not in valid]
+        if unknown:
+            raise ValueError(f'unknown fact_ids: {", ".join(unknown)}')
+        return self
 
 
 class BriefProse(BaseModel):
-    summary: str = Field(min_length=1, max_length=1600)
-    recommendations: list[str] = Field(min_length=3, max_length=5)
+    summary_sentences: list[CitedProseText] = Field(min_length=1, max_length=5)
+    recommendations: list[CitedProseText] = Field(min_length=3, max_length=5)
 
 
 def money(value: float | None) -> str:
@@ -343,13 +421,34 @@ def md_link(label: str, url: str | None) -> str:
     return f'[{label}]({url})' if url else label
 
 
-def validate_writer_prose_payload(payload: dict[str, Any]) -> tuple[BriefProse | None, list[str]]:
+def prose_texts(prose: BriefProse) -> list[CitedProseText]:
+    return list(prose.summary_sentences) + list(prose.recommendations)
+
+
+def possible_gap_confusion_errors(prose: BriefProse, facts: list[dict[str, Any]]) -> list[str]:
+    """Reject prose that calls a possible-gap product confirmed."""
     errors: list[str] = []
+    possible = {str(f['id']): str(f.get('product') or '') for f in facts if f.get('type') == 'possible_gap'}
+    for cited in prose_texts(prose):
+        if not re.search(r'\bconfirm(?:ed|s|ation)?\b', cited.text, re.I):
+            continue
+        protective = re.search(r'\bpossible\b|not confirmed|unconfirmed|unverified|unresolved|before treating.*as confirmed', cited.text, re.I)
+        for fid, product in possible.items():
+            short = re.sub(r'^OfficeMax\s+', '', product or '')[:60]
+            product_mentioned = product and (product in cited.text or short and short in cited.text)
+            if (fid in cited.fact_ids or product_mentioned) and not protective:
+                errors.append(f'{fid} is a possible_gap but text may call it confirmed: {cited.text[:160]}')
+    return errors
+
+
+def validate_writer_prose_payload(payload: dict[str, Any], facts: list[dict[str, Any]]) -> tuple[BriefProse | None, list[str]]:
+    errors: list[str] = []
+    valid_ids = {str(f['id']) for f in facts}
     try:
-        prose = BriefProse.model_validate(payload)
+        prose = BriefProse.model_validate(payload, context={'valid_fact_ids': valid_ids})
     except ValidationError as exc:
         return None, [str(exc)[:500]]
-    combined = prose.summary + '\n' + '\n'.join(prose.recommendations)
+    combined = '\n'.join(x.text for x in prose_texts(prose))
     if '| ---' in combined or '|---' in combined:
         errors.append('writer prose must not contain tables')
     if re.search(r'\$\s*\d|\d+(?:\.\d+)?\s*%', combined):
@@ -357,11 +456,11 @@ def validate_writer_prose_payload(payload: dict[str, Any]) -> tuple[BriefProse |
     if '[insert' in combined.lower():
         errors.append('writer prose contains placeholder text')
     for rec in prose.recommendations:
-        if re.match(r'^\s*(?:\d+[.)]|[-*])\s+', rec):
+        if re.match(r'^\s*(?:\d+[.)]|[-*])\s+', rec.text):
             errors.append('recommendations must be unnumbered strings; numbering is deterministic')
             break
+    errors.extend(possible_gap_confusion_errors(prose, facts))
     return (None if errors else prose), errors
-
 
 def render_promotions_table(pushes: list[dict[str, Any]]) -> str:
     lines = [
@@ -444,7 +543,7 @@ def render_needs_checking(items: list[dict[str, Any]]) -> str:
 def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> str:
     rec_lines = []
     for index, rec in enumerate(prose.recommendations, 1):
-        rec_lines.append(f'{index}. **Manager suggestion —** {rec.strip()}')
+        rec_lines.append(f'{index}. **Manager suggestion —** {rec.text.strip()}')
     pushes = analysis.get('promotion_pushes', [])
     verified_discount_count = sum(1 for x in pushes if x.get('discount_percent') is not None)
     evidence_llm_paths = sorted({(x.get('evidence') or {}).get('llm_response') for x in analysis.get('price_gaps', []) + analysis.get('needs_checking', []) if (x.get('evidence') or {}).get('llm_response')})
@@ -455,7 +554,7 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
 
 ## 1. What competitors are pushing
 
-{prose.summary.strip()}
+{' '.join(x.text.strip() for x in prose.summary_sentences)}
 
 All prices in this section are GST-inclusive. Promotional ribbons are evidence of promoted items, but a percentage discount is recorded only when explicit was/now evidence exists. GST-inclusive and GST-exclusive representations of the same selling price are not discounts.
 
@@ -503,27 +602,50 @@ These rows are manual_review and are not accepted findings.
 '''
 
 
-def writer_prose_prompt(analysis: dict[str, Any], retry_errors: list[str] | None = None, reviewer_feedback: list[str] | None = None) -> str:
+def writer_prose_prompt(analysis: dict[str, Any], facts: list[dict[str, Any]], retry_errors: list[str] | None = None, reviewer_feedback: list[str] | None = None) -> str:
     correction = ''
     if retry_errors:
         correction = '\nCorrect these exact validation errors:\n' + '\n'.join(retry_errors) + '\n'
     if reviewer_feedback:
         correction += '\nReviewer feedback to correct without inventing facts:\n' + '\n'.join(reviewer_feedback) + '\n'
-    return f'''Write prose for a weekly competitive brief for Warehouse Stationery using ONLY this analysis. We are Warehouse Stationery; competitor is OfficeMax.
+    fact_sections = {
+        'pushed_cluster_facts': [f for f in facts if f.get('type') == 'pushed_cluster'],
+        'price_gap_facts': [f for f in facts if f.get('type') == 'price_gap'],
+        'confirmed_gap_facts': [f for f in facts if f.get('type') == 'confirmed_gap'],
+        'possible_gap_facts': [f for f in facts if f.get('type') == 'possible_gap'],
+        'material_alternative_facts': [f for f in facts if f.get('type') == 'material_alt'],
+        'needs_checking_facts': [f for f in facts if f.get('type') == 'needs_checking'],
+    }
+    return f"""Write concise prose for a weekly competitive brief for Warehouse Stationery using ONLY the citable facts below. We are Warehouse Stationery; competitor is OfficeMax.
 
 Return only JSON exactly like:
-{{"summary":"2-4 concise sentences", "recommendations":["recommendation 1","recommendation 2","recommendation 3"]}}
+{{"summary_sentences":[{{"text":"sentence 1","fact_ids":["PC1"]}}],"recommendations":[{{"text":"recommendation 1","fact_ids":["PG1"]}},{{"text":"recommendation 2","fact_ids":["CG1"]}},{{"text":"recommendation 3","fact_ids":["PO1"]}}]}}
 
 Rules:
-- The surrounding tables, prices, percentages, counts and evidence links are rendered deterministically elsewhere. Do not include tables.
-- Do not include dollar amounts, percentages, numeric counts, dates, or numeric metrics in your prose. Refer the reader to the relevant section instead.
-- Summary: qualitative competitive interpretation only; mention that tax-inclusive/exclusive price displays are not treated as discounts.
-- Recommendations: exactly 3 to 5 actionable manager suggestions. Do not number them and do not include the words "Manager suggestion"; the renderer adds numbering and that label.
-- Do not invent facts or trends. With insufficient history, make no trend claims.
+- summary_sentences: 2 to 5 items; each item is one concise sentence.
+- recommendations: exactly 3 to 5 actionable manager suggestions. Do not number them and do not include the words "Manager suggestion".
+- Every sentence/recommendation must cite at least one supporting fact id in fact_ids. Do not invent ids.
+- Use only claims explicitly supported by the cited fact wording_basis. No environmental/FSC, range-width, consistency, trend, magnitude, or ranking claim unless that exact claim is in a cited wording_basis.
+- CONFIRMED GAP and POSSIBLE GAP are different labels. Never call, imply, or group a possible_gap as confirmed. Possible gaps are unverified/search-unresolved.
+- needs_checking rows are not accepted matches or confirmed findings.
+- The surrounding tables, prices, percentages, counts and evidence links are rendered deterministically elsewhere. Do not include tables, dollar amounts, percentages, numeric counts, dates, or numeric metrics.
+- Keep prose short and factual; do not editorialize.
 {correction}
-JSON analysis:
-{json.dumps(writer_payload(analysis), ensure_ascii=False)[:18000]}
-'''
+CITABLE FACTS, WITH CONFIRMED AND POSSIBLE GAPS IN SEPARATE EXPLICITLY LABELLED LISTS:
+{json.dumps(fact_sections, ensure_ascii=False)[:24000]}
+"""
+
+
+def cited_prose_review_text(prose: BriefProse) -> str:
+    summary = '\n'.join(
+        f'- {item.text} [fact_ids: {", ".join(item.fact_ids)}]'
+        for item in prose.summary_sentences
+    )
+    recommendations = '\n'.join(
+        f'- {item.text} [fact_ids: {", ".join(item.fact_ids)}]'
+        for item in prose.recommendations
+    )
+    return f'SUMMARY PROSE WITH FACT CITATIONS:\n{summary}\n\nRECOMMENDATIONS PROSE WITH FACT CITATIONS:\n{recommendations}'
 
 def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
     # Compact structured evidence for review; stable refs, no raw HTML.
@@ -554,6 +676,7 @@ def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
             {
                 'product': x.get('product'),
                 'promo_label': x.get('promo_label'),
+                'promo_text': x.get('promo_text'),
                 'verified_discount': x.get('discount_percent') is not None,
                 'evidence_refs': [x.get('competitor_url')] if x.get('competitor_url') else [],
             }
@@ -592,6 +715,7 @@ def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
             {'product': x.get('product'), 'type': x.get('type'), 'reason': x.get('reason'), 'evidence_refs': evidence_refs(x)}
             for x in analysis.get('different_material_alternatives', [])
         ],
+        'writer_facts': writer_facts(analysis),
     }
 
 
@@ -628,7 +752,7 @@ The deterministic tables, prices, percentages, counts, links, gap rows, and evid
 Rules:
 - status must be "pass" only when there are no failures.
 - status "fail" requires at least one specific failure.
-- Report at most five material failures; keep every failure concise.
+- Report at most five material failures; keep every failure concise. Never output a failure whose own reasoning says there is no failure or no correction is needed.
 - A failure is writer-fixable only when the Writer can correct prose/recommendations without changing deterministic data.
 - Do not penalize the prose for saying discounts are unverified; the evidence policy confirms that GST-inclusive/exclusive representations are not discounts.
 - Do not demand trends or hit-rate claims; insufficient weekly history means those must remain unavailable/low confidence.
@@ -661,9 +785,17 @@ def review_brief(
     env: dict[str, str],
     data_dir: Path,
     review_attempt: int,
+    prose: BriefProse | None = None,
 ) -> tuple[ReviewResult, float | None, dict[str, int]]:
-    manifest = build_evidence_manifest(analysis)
-    review_text = extract_writer_owned_review_text(brief_text)
+    full_manifest = build_evidence_manifest(analysis)
+    manifest = {
+        'run_id': full_manifest.get('run_id'),
+        'week_of_label': full_manifest.get('week_of_label'),
+        'evidence_policy': full_manifest.get('evidence_policy'),
+        'counts': full_manifest.get('counts'),
+        'writer_facts': full_manifest.get('writer_facts'),
+    }
+    review_text = cited_prose_review_text(prose) if prose is not None else extract_writer_owned_review_text(brief_text)
     reviewer_input = ReviewerInput(
         run_id=run_id,
         review_attempt=review_attempt,
@@ -778,8 +910,9 @@ def generate_writer_prose(
     artifact_root = Path(data_dir) / 'agent_runs' / f'run_{run_id}' / 'writer'
 
     for attempt in (1, 2):
-        prompt = writer_prose_prompt(analysis, errors or None, reviewer_feedback)
-        writer_input = WriterInput(run_id=run_id, analysis=analysis, retry_errors=errors, reviewer_feedback=reviewer_feedback or [])
+        facts = writer_facts(analysis)
+        prompt = writer_prose_prompt(analysis, facts, errors or None, reviewer_feedback)
+        writer_input = WriterInput(run_id=run_id, analysis={'facts': facts}, retry_errors=errors, reviewer_feedback=reviewer_feedback or [])
         try:
             output, usage, cost, _input_ref, _output_ref = run_structured_agent(
                 con,
@@ -793,9 +926,9 @@ def generate_writer_prose(
                 system_prompt='You write concise competitive-analysis prose. Return only the structured output requested.',
                 user_prompt=prompt,
                 model_settings={
-                    'max_tokens': 1800,
+                    'max_tokens': 6000,
                     'temperature': .2,
-                    'openai_reasoning_effort': 'none',
+                    'openai_reasoning_effort': 'low',
                     'extra_body': {'usage': {'include': True}},
                 },
                 env=env,
@@ -811,7 +944,7 @@ def generate_writer_prose(
         total_cost += float(cost or 0.0)
         raw_text = json.dumps(output.model_dump(mode='json'), ensure_ascii=False)
         (raw_dir / f'weekly_brief_prose_round_{writer_round}_attempt_{attempt}.txt').write_text(raw_text, encoding='utf-8')
-        prose, errors = validate_writer_prose_payload(output.model_dump(mode='json'))
+        prose, errors = validate_writer_prose_payload(output.model_dump(mode='json'), facts)
         if prose is not None:
             return prose, total_cost, usage_total
 
@@ -843,6 +976,7 @@ def write_validated_brief(
     cost_usd: float,
     record_report: bool = True,
     unreviewed_reason: str | None = None,
+    output_filename: str = 'weekly_brief.md',
 ) -> tuple[str, str]:
     text = render_deterministic_brief(analysis, prose)
     errors = validate_brief_format(text) + validate_brief_content(text, analysis)
@@ -858,7 +992,7 @@ def write_validated_brief(
         raise RuntimeError('weekly brief failed format validation: ' + '; '.join(errors))
     if unreviewed_reason:
         text = stamp_unreviewed_brief(text, unreviewed_reason)
-    final_path = path / 'weekly_brief.md'
+    final_path = path / output_filename
     final_path.write_text(text, encoding='utf-8')
     if record_report:
         con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
