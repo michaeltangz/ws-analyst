@@ -1,3 +1,4 @@
+import sqlite3
 import sys
 import unittest
 from datetime import date
@@ -5,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.analysis import BriefProse, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload
+from ws_analyst.analysis import BriefProse, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload
+from ws_analyst.db import create_run, init_db, insert_promotion, upsert_retailers
 
 
 class AnalysisTests(unittest.TestCase):
@@ -47,7 +49,7 @@ class AnalysisTests(unittest.TestCase):
             'promotion_pushes': [{
                 'product': 'OfficeMax A4 card', 'competitor_url': 'https://example.com/a4',
                 'regular_price': None, 'sale_price': 22.99, 'discount_percent': None,
-                'promo_text': 'HOT PRICE',
+                'promo_label': 'HOT PRICE',
             }],
             'deepest_discounts_this_week': [], 'categories': {}, 'price_gaps': [],
             'gaps_confirmed': [], 'gaps_possible': [], 'different_material_alternatives': [],
@@ -58,6 +60,19 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn('| [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 | n/a | n/a |', text)
         self.assertIn('none verified', text)
         self.assertEqual(validate_brief_format(text), [])
+
+    def test_unlabelled_promotion_is_not_counted_as_pushed(self):
+        con = sqlite3.connect(':memory:')
+        con.row_factory = sqlite3.Row
+        init_db(con)
+        retailer = upsert_retailers(con, {'officemax': {'name': 'OfficeMax', 'website': 'https://www.officemax.co.nz', 'is_us': 0}})['officemax']
+        run_id = create_run(con, 'test')
+        page_id = con.execute('INSERT INTO pages_visited(run_id, retailer_id, url, visited_at) VALUES (?,?,?,?)', (run_id, retailer, 'https://example.com', 'now')).lastrowid
+        insert_promotion(con, run_id, retailer, page_id, {'product_name': 'Unlabelled row', 'sale_price': 10.0, 'source_page_url': 'https://example.com', 'evidence_text': 'test'})
+        pushes, deepest = merged_promotion_pushes(con)
+        self.assertEqual(pushes, [])
+        self.assertEqual(deepest, [])
+        con.close()
 
     def test_brief_format_validation(self):
         valid = """# Title

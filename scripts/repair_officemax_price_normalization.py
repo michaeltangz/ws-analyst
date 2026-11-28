@@ -80,8 +80,8 @@ def main() -> int:
             new_evidence = prior + '\n' + MARKER + json.dumps(audit, ensure_ascii=False, sort_keys=True)
             con.execute(
                 '''UPDATE promotions SET regular_price=NULL, sale_price=?, discount_text=NULL,
-                   discount_percent=NULL, promo_text=?, evidence_text=? WHERE id=?''',
-                (item['price_incl_gst'], ', '.join(labels) if labels else row['promo_text'], new_evidence, row['id']),
+                   discount_percent=NULL, promo_text=?, promo_label=?, evidence_text=? WHERE id=?''',
+                (item['price_incl_gst'], ', '.join(labels) if labels else row['promo_text'], ', '.join(labels) if labels else None, new_evidence, row['id']),
             )
             updated.append({
                 'id': row['id'], 'run_id': row['run_id'], 'product': row['product_name'],

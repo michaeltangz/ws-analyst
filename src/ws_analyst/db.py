@@ -244,6 +244,7 @@ def init_milestone3_schema(con: sqlite3.Connection) -> None:
             discount_text TEXT,
             discount_percent REAL,
             promo_text TEXT,
+            promo_label TEXT,
             start_date TEXT,
             end_date TEXT,
             currency TEXT,
@@ -365,18 +366,20 @@ def _repair_products_old_foreign_keys(con: sqlite3.Connection) -> None:
             discount_text TEXT,
             discount_percent REAL,
             promo_text TEXT,
+            promo_label TEXT,
             start_date TEXT,
             end_date TEXT,
             currency TEXT,
             evidence_text TEXT,
             created_at TEXT NOT NULL
         )''')
-        con.execute('''INSERT INTO promotions(
-            id, run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
-            regular_price, sale_price, discount_text, discount_percent, promo_text, start_date, end_date, currency, evidence_text, created_at
-        ) SELECT id, run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
-            regular_price, sale_price, discount_text, discount_percent, promo_text, start_date, end_date, currency, evidence_text, created_at
-        FROM promotions_rebuild_old''')
+        old_cols = _columns(con, 'promotions_rebuild_old')
+        promo_cols = [
+            'id', 'run_id', 'retailer_id', 'page_id', 'source_page_url', 'product_id', 'product_name', 'brand', 'barcode', 'product_url',
+            'regular_price', 'sale_price', 'discount_text', 'discount_percent', 'promo_text', 'promo_label', 'start_date', 'end_date', 'currency', 'evidence_text', 'created_at'
+        ]
+        select_cols = [column if column in old_cols else f'NULL AS {column}' for column in promo_cols]
+        con.execute(f"INSERT INTO promotions({', '.join(promo_cols)}) SELECT {', '.join(select_cols)} FROM promotions_rebuild_old")
         con.execute('DROP TABLE promotions_rebuild_old')
     if 'product_matches' in broken:
         con.execute('ALTER TABLE product_matches RENAME TO product_matches_rebuild_old')
@@ -528,6 +531,7 @@ def init_search_schema(con: sqlite3.Connection) -> None:
         ('llm_guardrail_reason', 'TEXT'),
     ]:
         _add_column_if_missing(con, 'product_matches', column, definition)
+    _add_column_if_missing(con, 'promotions', 'promo_label', 'TEXT')
     _add_column_if_missing(con, 'llm_calls', 'reasoning_tokens', 'INTEGER')
 
     con.execute(
@@ -577,9 +581,9 @@ def insert_promotion(con: sqlite3.Connection, run_id: int, retailer_id: int, pag
         """
         INSERT INTO promotions(
             run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
-            regular_price, sale_price, discount_text, discount_percent, promo_text, start_date, end_date,
+            regular_price, sale_price, discount_text, discount_percent, promo_text, promo_label, start_date, end_date,
             currency, evidence_text, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             run_id,
@@ -596,6 +600,7 @@ def insert_promotion(con: sqlite3.Connection, run_id: int, retailer_id: int, pag
             item.get('discount_text'),
             item.get('discount_percent'),
             item.get('promo_text'),
+            item.get('promo_label'),
             item.get('start_date'),
             item.get('end_date'),
             item.get('currency'),

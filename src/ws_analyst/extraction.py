@@ -29,6 +29,7 @@ class PromotionRecord(BaseModel):
     discount_text: str | None = None
     discount_percent: float | None = None
     promo_text: str | None = None
+    promo_label: str | None = None
     start_date: str | None = None
     end_date: str | None = None
     currency: str | None = 'NZD'
@@ -275,6 +276,7 @@ def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[
     labels = promo_ribbon_labels(html)
     if labels:
         label_text = ', '.join(labels)
+        item.promo_label = label_text
         if not item.promo_text or item.promo_text.strip().lower() in {'promotion', 'promo', 'hot price'}:
             item.promo_text = label_text
     return {
@@ -283,6 +285,7 @@ def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[
         'gst_ratio_artifact': artifact,
         'explicit_was_price_evidence': explicit_was,
         'promo_labels': labels,
+        'promo_label': item.promo_label,
         'used_embedded_price': used_embedded,
     }
 
@@ -377,7 +380,7 @@ Rules:
 - One promotion record per distinct promoted product, capped at {max_products}.
 - Do not invent missing values; use null.
 - Prices are numeric dollar values when visible; do not include currency symbols in numeric fields. Do not mistake inc-GST and ex-GST representations of the same selling price for regular versus sale prices. If embedded data contains PriceForOneInc and PriceForOneEx, those are tax representations of one selling price, not a discount. If only one selling price is shown, put it in sale_price and leave regular_price null.
-- Record regular_price and discount_percent only for a genuine was/now price or explicit percentage promotion. A promotional ribbon alone is evidence of a pushed item but is not enough to infer a percentage discount.
+- Record regular_price and discount_percent only for a genuine was/now price or explicit percentage promotion. A promotional ribbon alone is evidence of a pushed item but is not enough to infer a percentage discount. Copy visible ribbon text into promo_label when shown.
 - discount_percent is numeric without the percent sign when explicitly shown or directly computable from regular/sale prices.
 - product_url must be copied from the supplied links when a matching product link is available; do not invent URLs.
 - evidence_text must quote or closely summarize the exact page evidence for the record.

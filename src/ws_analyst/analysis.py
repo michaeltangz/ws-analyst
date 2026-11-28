@@ -124,14 +124,14 @@ def run_metadata(con: sqlite3.Connection, run_id: int) -> dict[str, Any]:
 
 def merged_promotion_pushes(con: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows = list(con.execute(
-        'SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,promo_text FROM promotions ORDER BY run_id,id'
+        'SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,promo_text,promo_label FROM promotions ORDER BY run_id,id'
     ))
     merged: dict[str, dict[str, Any]] = {}
     for row in rows:
         key = normalize_text(row['product_name'])
         if not key:
             continue
-        item = merged.setdefault(key, {'product': row['product_name'], 'regular_price': None, 'sale_price': None, 'discount_percent': None, 'discount_text': None, 'promo_text': None, 'competitor_url': None, 'latest_promotion_run_id': None})
+        item = merged.setdefault(key, {'product': row['product_name'], 'regular_price': None, 'sale_price': None, 'discount_percent': None, 'discount_text': None, 'promo_text': None, 'promo_label': None, 'competitor_url': None, 'latest_promotion_run_id': None})
         item['latest_promotion_run_id'] = int(row['run_id'])
         if row['product_url']:
             item['competitor_url'] = row['product_url']
@@ -145,6 +145,9 @@ def merged_promotion_pushes(con: sqlite3.Connection) -> tuple[list[dict[str, Any
             item['discount_text'] = row['discount_text']
         if row['promo_text']:
             item['promo_text'] = row['promo_text']
+        if row['promo_label']:
+            item['promo_label'] = row['promo_label']
+    merged = {key: value for key, value in merged.items() if value.get('promo_label')}
     pushes = []
     for item in merged.values():
         if item['discount_percent'] is None and item['regular_price'] and item['sale_price'] is not None:
@@ -359,7 +362,7 @@ def render_promotions_table(pushes: list[dict[str, Any]]) -> str:
     ]
     for item in pushes:
         product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
-        label = item.get('promo_text') or 'promotion label captured'
+        label = item.get('promo_label') or 'unlabelled promotion'
         lines.append(
             f"| {product} | {label} | {money(item.get('sale_price'))} | {money(item.get('regular_price'))} | "
             + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%")

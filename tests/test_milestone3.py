@@ -56,6 +56,7 @@ class Milestone3Tests(unittest.TestCase):
         self.assertEqual(item.sale_price, 22.99)
         self.assertIsNone(item.regular_price)
         self.assertIsNone(item.discount_percent)
+        self.assertEqual(item.promo_label, 'HOT PRICE')
         self.assertEqual(item.promo_text, 'HOT PRICE')
         self.assertEqual(promo_ribbon_labels(html), ['HOT PRICE'])
 
