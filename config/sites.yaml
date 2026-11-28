@@ -1,0 +1,62 @@
+politeness:
+  min_delay_seconds: 3.0
+  max_delay_seconds: 5.0
+  request_timeout_seconds: 30
+
+browser:
+  executable_path: /home/analyst/ws-analyst/bin/chromium-no-sandbox
+  headless: true
+
+discovery:
+  max_pages_per_site: 6
+  hard_max_pages_per_site: 15
+  max_clicks_deep: 3
+  max_steps: 12
+  timeout_seconds: 420
+
+collection:
+  max_pages_per_site: 3
+
+retailers:
+  warehousestationery:
+    name: Warehouse Stationery
+    website: https://www.warehousestationery.co.nz/
+    enabled: true
+    is_us: true
+    seed_urls:
+      - https://www.warehousestationery.co.nz/
+  officemax:
+    name: OfficeMax
+    website: https://www.officemax.co.nz/
+    enabled: true
+    is_us: false
+    seed_urls:
+      - https://www.officemax.co.nz/
+  whitcoulls:
+    name: Whitcoulls
+    website: https://www.whitcoulls.co.nz/
+    enabled: false
+    is_us: false
+    seed_urls:
+      - https://www.whitcoulls.co.nz/
+  paperplus:
+    name: Paper Plus
+    website: https://www.paperplus.co.nz/
+    enabled: false
+    is_us: false
+    seed_urls:
+      - https://www.paperplus.co.nz/
+  kmart:
+    name: Kmart
+    website: https://www.kmart.co.nz/
+    enabled: false
+    is_us: false
+    seed_urls:
+      - https://www.kmart.co.nz/
+  pbtech:
+    name: PB Tech
+    website: https://www.pbtech.co.nz/
+    enabled: false
+    is_us: false
+    seed_urls:
+      - https://www.pbtech.co.nz/

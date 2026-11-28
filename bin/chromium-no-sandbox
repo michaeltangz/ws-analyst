@@ -1,0 +1,4 @@
+#!/bin/sh
+# Chrome for Testing cannot use its sandbox on this Ubuntu/AppArmor VPS kernel.
+# Keep the browser confined to the unprivileged analyst account instead.
+exec /home/analyst/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome --no-sandbox "$@"
