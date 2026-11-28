@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.analysis import normalize_category, seasonal, unit_label, validate_brief_format
+from ws_analyst.analysis import BriefProse, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload
 
 
 class AnalysisTests(unittest.TestCase):
@@ -19,6 +19,45 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(normalize_category('foldback clip', 'Metal Foldback Clip 50mm'), 'foldback clips')
         self.assertEqual(unit_label('foldback clips', 'item', 'unit'), '$/clip')
         self.assertEqual(unit_label('packaging tape', 'metre', 'unit'), '$/m')
+
+
+    def test_writer_prose_rejects_numbers_and_tables(self):
+        prose, errors = validate_writer_prose_payload({
+            'summary': 'Competitor pricing is sharp.',
+            'recommendations': ['Review clips', 'Check gaps', 'Resolve manual rows'],
+        })
+        self.assertIsNotNone(prose)
+        self.assertEqual(errors, [])
+        prose, errors = validate_writer_prose_payload({
+            'summary': 'Prices are 13.0% off.',
+            'recommendations': ['Review clips', 'Check gaps', 'Resolve manual rows'],
+        })
+        self.assertIsNone(prose)
+        self.assertTrue(errors)
+
+    def test_deterministic_promotion_table_uses_incl_gst_and_no_false_discount(self):
+        analysis = {
+            'week_of_label': '23 November 2026 (Pacific/Auckland; run date 28 November 2026)',
+            'run_id': 18,
+            'run_started_at_nz': '2026-11-28T18:21:31+13:00',
+            'seasonal_flags': [],
+            'accepted': 0,
+            'trend_metrics': 'n/a',
+            'hit_score': 'n/a',
+            'promotion_pushes': [{
+                'product': 'OfficeMax A4 card', 'competitor_url': 'https://example.com/a4',
+                'regular_price': None, 'sale_price': 22.99, 'discount_percent': None,
+                'promo_text': 'HOT PRICE',
+            }],
+            'deepest_discounts_this_week': [], 'categories': {}, 'price_gaps': [],
+            'gaps_confirmed': [], 'gaps_possible': [], 'different_material_alternatives': [],
+            'needs_checking': [],
+        }
+        prose = BriefProse(summary='Qualitative summary.', recommendations=['Review pricing.', 'Check gaps.', 'Resolve reviews.'])
+        text = render_deterministic_brief(analysis, prose)
+        self.assertIn('| [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 | n/a | n/a |', text)
+        self.assertIn('none verified', text)
+        self.assertEqual(validate_brief_format(text), [])
 
     def test_brief_format_validation(self):
         valid = """# Title

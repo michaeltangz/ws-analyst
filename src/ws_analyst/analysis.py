@@ -9,9 +9,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from openai import OpenAI
+from pydantic import BaseModel, Field, ValidationError
 
 from .db import insert_llm_call, utc_now
-from .extraction import response_text, usage_and_price
+from .extraction import parse_model_json, response_text, usage_and_price
 
 NZ_TZ = ZoneInfo('Pacific/Auckland')
 PREPARED_BY = 'AI Competitor Analyst (draft for manager review)'
@@ -301,6 +302,217 @@ def writer_payload(analysis: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+class BriefProse(BaseModel):
+    summary: str = Field(min_length=1, max_length=1600)
+    recommendations: list[str] = Field(min_length=3, max_length=5)
+
+
+def money(value: float | None) -> str:
+    return 'n/a' if value is None else f'${value:.2f}'
+
+
+def plain_number(value: float | None, digits: int = 4) -> str:
+    if value is None:
+        return 'n/a'
+    return f'{value:.{digits}f}'.rstrip('0').rstrip('.')
+
+
+def signed_number(value: float | None, digits: int = 4) -> str:
+    if value is None:
+        return 'n/a'
+    rounded = f'{value:.{digits}f}'.rstrip('0').rstrip('.')
+    return rounded if rounded.startswith('-') or rounded == '0' else '+' + rounded
+
+
+def pct_value(value: float | None) -> str:
+    return 'n/a' if value is None else f'{value:+.2f}%'
+
+
+def md_link(label: str, url: str | None) -> str:
+    return f'[{label}]({url})' if url else label
+
+
+def validate_writer_prose_payload(payload: dict[str, Any]) -> tuple[BriefProse | None, list[str]]:
+    errors: list[str] = []
+    try:
+        prose = BriefProse.model_validate(payload)
+    except ValidationError as exc:
+        return None, [str(exc)[:500]]
+    combined = prose.summary + '\n' + '\n'.join(prose.recommendations)
+    if '| ---' in combined or '|---' in combined:
+        errors.append('writer prose must not contain tables')
+    if re.search(r'\$\s*\d|\d+(?:\.\d+)?\s*%', combined):
+        errors.append('writer prose contains a price or percentage; numbers must be rendered deterministically')
+    if '[insert' in combined.lower():
+        errors.append('writer prose contains placeholder text')
+    for rec in prose.recommendations:
+        if re.match(r'^\s*(?:\d+[.)]|[-*])\s+', rec):
+            errors.append('recommendations must be unnumbered strings; numbering is deterministic')
+            break
+    return (None if errors else prose), errors
+
+
+def render_promotions_table(pushes: list[dict[str, Any]]) -> str:
+    lines = [
+        '| Product | Promotion evidence | Current price incl. GST | Was price incl. GST | Verified % off |',
+        '|---|---|---:|---:|---:|',
+    ]
+    for item in pushes:
+        product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
+        label = item.get('promo_text') or 'promotion label captured'
+        lines.append(
+            f"| {product} | {label} | {money(item.get('sale_price'))} | {money(item.get('regular_price'))} | "
+            + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%")
+            + ' |'
+        )
+    return '\n'.join(lines)
+
+
+def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
+    if not deepest:
+        return ('**Deepest verified discounts this week:** none verified. The saved pages show promotional ribbons, '
+                'but no genuine was/now price or explicit percentage discount; inc-GST versus ex-GST representations are not discounts.')
+    lines = ['**Deepest verified discounts this week:**']
+    for item in deepest[:5]:
+        lines.append(f"- {md_link(item['product'], item.get('competitor_url'))} — {money(item.get('regular_price'))} → {money(item.get('sale_price'))} ({item['discount_percent']:.1f}% off)")
+    return '\n'.join(lines)
+
+
+def render_price_gap_section(analysis: dict[str, Any]) -> str:
+    lines = ['Accepted matches only. WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
+    for category, groups in analysis.get('categories', {}).items():
+        for unit, group in groups.items():
+            lines.append(
+                f"- **{category}** — {unit}: {group['rows']} rows; WS cheaper {group['ws_cheaper']}, "
+                f"WS dearer {group['ws_dearer']}, equal {group['equal']}; signed mean Δ {signed_number(group.get('signed_mean_delta'))}; "
+                f"mean Δ% {pct_value(group.get('mean_pct_delta'))}"
+            )
+    lines.extend(['', '**Line-level findings:**'])
+    for item in analysis.get('price_gaps', []):
+        ev = item.get('evidence', {})
+        direction = 'WS dearer' if item.get('direction') == 'ws_dearer' else 'WS cheaper' if item.get('direction') == 'ws_cheaper' else 'equal'
+        lines.append(
+            f"- **{direction}** — {md_link(item['product'], ev.get('competitor_url'))} vs "
+            f"{md_link(item.get('ws_candidate') or 'WS candidate', ev.get('ws_url'))}: "
+            f"{item['unit_label']} Δ **{signed_number(item.get('delta'))}**, Δ% **{pct_value(item.get('pct_delta'))}**."
+        )
+    return '\n'.join(lines)
+
+
+def render_gap_items(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return '- None.'
+    lines = []
+    for item in items:
+        ev = item.get('evidence', {})
+        reason = item.get('reason') or item.get('label') or 'no accepted equivalent'
+        lines.append(f"- {md_link(item['product'], ev.get('competitor_url'))} — {reason}")
+    return '\n'.join(lines)
+
+
+def render_needs_checking(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return '- None.'
+    lines = []
+    for item in items:
+        ev = item.get('evidence', {})
+        second = item.get('second_candidates') or []
+        second_text = 'none'
+        if second:
+            second_text = '; '.join(md_link(x['name'], x.get('url')) for x in second)
+        confidence = item.get('confidence')
+        confidence_text = 'n/a' if confidence is None else f'{confidence:.2f}'
+        lines.append(
+            f"- {md_link(item['product'], ev.get('competitor_url'))} vs {md_link(item.get('candidate') or 'WS candidate', ev.get('ws_url'))} "
+            f"— confidence {confidence_text}. {item.get('manual_review_reason')} "
+            f"LLM reason: {item.get('llm_reason') or 'n/a'} Second candidates: {second_text}."
+        )
+    return '\n'.join(lines)
+
+
+def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> str:
+    rec_lines = []
+    for index, rec in enumerate(prose.recommendations, 1):
+        rec_lines.append(f'{index}. **Manager suggestion —** {rec.strip()}')
+    pushes = analysis.get('promotion_pushes', [])
+    verified_discount_count = sum(1 for x in pushes if x.get('discount_percent') is not None)
+    evidence_llm_paths = sorted({(x.get('evidence') or {}).get('llm_response') for x in analysis.get('price_gaps', []) + analysis.get('needs_checking', []) if (x.get('evidence') or {}).get('llm_response')})
+    return f'''# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax
+
+**Week of:** {analysis['week_of_label']}
+**Prepared by:** {PREPARED_BY}
+
+## 1. What competitors are pushing
+
+{prose.summary.strip()}
+
+All prices in this section are GST-inclusive. Promotional ribbons are evidence of promoted items, but a percentage discount is recorded only when explicit was/now evidence exists. GST-inclusive and GST-exclusive representations of the same selling price are not discounts.
+
+{render_promotions_table(pushes)}
+
+{render_deepest_discounts(analysis.get('deepest_discounts_this_week', []))}
+
+## 2. Where we are cheaper or dearer
+
+{render_price_gap_section(analysis)}
+
+## 3. Gaps in our range
+
+**Confirmed gaps:**
+
+{render_gap_items(analysis.get('gaps_confirmed', []))}
+
+**Possible gaps — search found nothing; not confirmed range gaps:**
+
+{render_gap_items(analysis.get('gaps_possible', []))}
+
+**Different-material alternatives — not confirmed gaps:**
+
+{render_gap_items(analysis.get('different_material_alternatives', []))}
+
+## 4. Needs checking
+
+These rows are manual_review and are not accepted findings.
+
+{render_needs_checking(analysis.get('needs_checking', []))}
+
+## 5. Recommendations
+
+{chr(10).join(rec_lines)}
+
+## 6. Evidence appendix
+
+- Run ID: {analysis['run_id']}; run started: {analysis['run_started_at_nz']}; seasonal flags: {', '.join(analysis.get('seasonal_flags') or []) or 'none'}.
+- Pushed items: {len(pushes)}; verified percentage discounts: {verified_discount_count}.
+- Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}.
+- Trend metrics: {analysis.get('trend_metrics')}. Hit score: {analysis.get('hit_score')}.
+- WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.
+- Screenshots: unavailable — search evidence for WS matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_5/officemax/` for pushed items.
+- LLM judge artifacts: {', '.join(f'`{x}`' for x in evidence_llm_paths) if evidence_llm_paths else 'n/a'}.
+'''
+
+
+def writer_prose_prompt(analysis: dict[str, Any], retry_errors: list[str] | None = None) -> str:
+    correction = ''
+    if retry_errors:
+        correction = '\nCorrect these exact validation errors:\n' + '\n'.join(retry_errors) + '\n'
+    return f'''Write prose for a weekly competitive brief for Warehouse Stationery using ONLY this analysis. We are Warehouse Stationery; competitor is OfficeMax.
+
+Return only JSON exactly like:
+{{"summary":"2-4 concise sentences", "recommendations":["recommendation 1","recommendation 2","recommendation 3"]}}
+
+Rules:
+- The surrounding tables, prices, percentages, counts and evidence links are rendered deterministically elsewhere. Do not include tables.
+- Do not include dollar amounts, percentages, numeric counts, dates, or numeric metrics in your prose. Refer the reader to the relevant section instead.
+- Summary: qualitative competitive interpretation only; mention that tax-inclusive/exclusive price displays are not treated as discounts.
+- Recommendations: exactly 3 to 5 actionable manager suggestions. Do not number them and do not include the words "Manager suggestion"; the renderer adds numbering and that label.
+- Do not invent facts or trends. With insufficient history, make no trend claims.
+{correction}
+JSON analysis:
+{json.dumps(writer_payload(analysis), ensure_ascii=False)[:18000]}
+'''
+
+
 def validate_brief_format(text: str) -> list[str]:
     errors = []
     required = [
@@ -351,11 +563,11 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
             errors.append(f'wrong pushed-item price for {product}: ' + ', '.join(wrong))
         if item.get('competitor_url') and item['competitor_url'] not in line:
             errors.append(f'missing source link for pushed item {product}')
-    deep_part = first.split('Deepest discounts', 1)[-1] if 'Deepest discounts' in first else ''
+    deep_match = re.search(r'Deepest (?:verified )?discounts', first, re.I)
+    deep_part = first[deep_match.end():] if deep_match else ''
     missing_deep_names = [x['product'] for x in analysis.get('deepest_discounts_this_week', []) if x.get('product') and x['product'] not in deep_part]
     if missing_deep_names:
         errors.append('deepest discounts must contain exactly these analysis items: ' + '; '.join(missing_deep_names))
-    deep_part = first.split('Deepest discounts', 1)[-1] if 'Deepest discounts' in first else ''
     if analysis.get('different_material_alternatives') and 'different-material alternative' not in text.lower():
         errors.append('different-material alternatives label missing')
     for row in analysis.get('needs_checking', []):
@@ -366,53 +578,59 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
 
 
 def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: dict[str, str], data_dir: Path) -> tuple[str, float | None, dict[str, int]]:
+    """Generate a brief with deterministic tables/numbers and LLM-written prose only."""
     client = OpenAI(base_url=env['OPENROUTER_BASE_URL'], api_key=env['OPENROUTER_API_KEY'], timeout=180)
-    base_prompt = f'''Write a one-page Markdown weekly competitive brief for Warehouse Stationery using ONLY this JSON analysis. We are Warehouse Stationery; competitor is OfficeMax.
-
-Mandatory output rules:
-- Start with title "# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax".
-- Use exactly these numbered section headings: ## 1. What competitors are pushing; ## 2. Where we are cheaper or dearer; ## 3. Gaps in our range; ## 4. Needs checking; ## 5. Recommendations; ## 6. Evidence appendix.
-- Render the header as "**Week of:** {analysis['week_of_label']}" and "**Prepared by:** {PREPARED_BY}". No placeholders anywhere.
-- Section 1 must be compact. Use a Markdown table with one row for every one of the {analysis['pushed_item_count']} pushed items in promotion_pushes: linked product name (Markdown link to competitor_url), regular price with $, sale price with $, % off. Do not write a prose paragraph for each item. Immediately follow it with a compact "Deepest discounts this week" list containing every item in deepest_discounts_this_week. If mentioning the pushed-item count, use exactly {analysis['pushed_item_count']}.
-- Accepted matches only are findings; manual_review belongs in Needs checking.
-- Split confirmed gaps, possible gaps, and different-material alternatives. Never call possible gaps confirmed range gaps. Material-only acrylic-vs-glass rows are different-material alternatives, not confirmed gaps.
-- In Needs checking, explain the exact manual_review_reason. For the porcelain 900x1200 row, state that it is manual review because WS price evidence is missing, not because of close-second; show second_candidates when present.
-- Use signed mean delta and mean pct delta in category roll-ups. Never average across different units.
-- Recommendations must be exactly 3-5 numbered Markdown list items, each beginning "1. **Manager suggestion" style with the correct number, one item per numbered line.
-- State that WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.
-- Do not invent trends. Every finding must cite source URL/artifact evidence from the JSON.
-
-AUTHORITATIVE PUSHED ROWS (copy these numeric values exactly; do not recalculate or alter them):
-{chr(10).join(f"{x['product']} | regular {x['regular_price']:.2f} | sale {x['sale_price']:.2f} | {x['discount_percent']:.1f}% off" for x in analysis['promotion_pushes'])}
-
-DEEPEST DISCOUNT ROWS (include exactly these rows, ranked by percentage discount as supplied):
-{chr(10).join(f"{x['product']} | regular {x['regular_price']:.2f} | sale {x['sale_price']:.2f} | {x['discount_percent']:.1f}% off" for x in analysis['deepest_discounts_this_week'])}
-
-JSON:
-{json.dumps(writer_payload(analysis), ensure_ascii=False)[:22000]}
-'''
-    errors: list[str] = []
-    text = ''
     usage_total = {'input': 0, 'output': 0, 'cache_read': 0, 'cache_write': 0, 'reasoning': 0, 'requests': 0}
     total_cost = 0.0
+    prose: BriefProse | None = None
+    errors: list[str] = []
+    raw_text = ''
+    raw_dir = Path(data_dir) / 'llm_raw' / f'run_{run_id}'
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
     for attempt in (1, 2):
-        prompt = base_prompt if attempt == 1 else base_prompt + '\nFORMAT CORRECTION REQUIRED. Fix exactly these validation errors:\n' + '\n'.join(errors)
+        prompt = writer_prose_prompt(analysis, errors or None)
         resp = client.chat.completions.create(
-            model=env['OPENROUTER_MODEL'], messages=[{'role': 'user', 'content': prompt}],
-            max_tokens=7000, temperature=.2, reasoning_effort='none', extra_body={'usage': {'include': True}},
+            model=env['OPENROUTER_MODEL'],
+            messages=[
+                {'role': 'system', 'content': 'You write concise competitive-analysis prose. Return JSON only.'},
+                {'role': 'user', 'content': prompt},
+            ],
+            response_format={'type': 'json_object'},
+            max_tokens=1800,
+            temperature=.2,
+            reasoning_effort='none',
+            extra_body={'usage': {'include': True}},
         )
         usage, cost = usage_and_price(resp, env['OPENROUTER_MODEL'])
-        insert_llm_call(con, run_id, f'weekly_brief:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
+        insert_llm_call(con, run_id, f'weekly_brief_prose:attempt_{attempt}', env['OPENROUTER_MODEL'], usage, cost)
         for key in usage_total:
             usage_total[key] += int(usage.get(key) or 0)
         total_cost += float(cost or 0.0)
-        text = response_text(resp)
-        errors = validate_brief_format(text) + validate_brief_content(text, analysis)
-        if not errors:
+        raw_text = response_text(resp)
+        (raw_dir / f'weekly_brief_prose_attempt_{attempt}.txt').write_text(raw_text, encoding='utf-8')
+        try:
+            payload = parse_model_json(raw_text)
+        except Exception as exc:
+            errors = [f'writer prose was not valid JSON: {str(exc)[:300]}']
+            continue
+        prose, errors = validate_writer_prose_payload(payload)
+        if prose is not None:
             break
+
     path = Path(data_dir) / 'reports' / f'run_{run_id}'
     path.mkdir(parents=True, exist_ok=True)
     final_path = path / 'weekly_brief.md'
+    if prose is None:
+        invalid_path = path / 'weekly_brief_prose.invalid.txt'
+        invalid_path.write_text(raw_text, encoding='utf-8')
+        con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
+                    (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', total_cost, utc_now()))
+        con.commit()
+        raise RuntimeError('weekly brief prose failed validation: ' + '; '.join(errors))
+
+    text = render_deterministic_brief(analysis, prose)
+    errors = validate_brief_format(text) + validate_brief_content(text, analysis)
     if errors:
         invalid_path = path / 'weekly_brief.invalid.md'
         invalid_path.write_text(text, encoding='utf-8')

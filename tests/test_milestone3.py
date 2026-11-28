@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from ws_analyst.db import connect, create_run, init_db, upsert_product, upsert_retailers
 from ws_analyst.enrichment import extract_product_jsonld, normalize_gtin13
+from ws_analyst.extraction import PromotionRecord, is_gst_representation, normalize_promotion_price_record, promo_ribbon_labels
 from ws_analyst.matching import run_matching
 from ws_analyst.ws_candidates import candidate_score
 
@@ -32,6 +33,31 @@ class Milestone3Tests(unittest.TestCase):
         self.assertEqual(item['brand'], 'TestBrand')
         self.assertEqual(item['gtin13'], '9328350002132')
         self.assertEqual(item['price'], 2.5)
+
+
+    def test_gst_ratio_discount_detection(self):
+        self.assertTrue(is_gst_representation(22.99, 19.99))
+        self.assertTrue(is_gst_representation(100.0, 86.5))  # 13.5%, inside the 0.5pt flag window
+        self.assertFalse(is_gst_representation(100.0, 86.4))  # 13.6%, outside it
+        self.assertFalse(is_gst_representation(100.0, 80.0))
+
+    def test_promotion_price_normalization_removes_gst_artifact(self):
+        html = '<img class="contractimg product-ribbon-img" src="/img/ribbons/Overrides_25_/HotPrice-abc.png"><p>$19.99 ex GST $22.99 inc GST</p>'
+        item = PromotionRecord(
+            product_name='OfficeMax A4 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100',
+            regular_price=22.99, sale_price=19.99, discount_percent=13.0, evidence_text='test'
+        )
+        audit = normalize_promotion_price_record(
+            item,
+            [{'Description': item.product_name, 'PriceForOneInc': '$22.99', 'PriceForOneEx': '$19.99'}],
+            html,
+        )
+        self.assertTrue(audit['gst_ratio_artifact'])
+        self.assertEqual(item.sale_price, 22.99)
+        self.assertIsNone(item.regular_price)
+        self.assertIsNone(item.discount_percent)
+        self.assertEqual(item.promo_text, 'HOT PRICE')
+        self.assertEqual(promo_ribbon_labels(html), ['HOT PRICE'])
 
     def test_ws_slug_candidate_score(self):
         score = candidate_score(

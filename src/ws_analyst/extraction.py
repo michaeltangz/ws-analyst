@@ -143,6 +143,150 @@ def extract_embedded_window_products(html: str, limit: int = 30) -> list[dict[st
     return value[:limit] if isinstance(value, list) else []
 
 
+GST_ONLY_DISCOUNT_PCT = 100.0 * (1.0 - 1.0 / 1.15)  # 13.043478...%
+
+
+def money_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(str(value).replace('$', '').replace(',', '').strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def percent_discount(regular_price: float | None, sale_price: float | None) -> float | None:
+    if regular_price is None or sale_price is None or regular_price <= 0:
+        return None
+    return (regular_price - sale_price) / regular_price * 100.0
+
+
+def is_gst_representation(regular_price: float | None, sale_price: float | None, tolerance_pct: float = 0.5) -> bool:
+    """True when two prices differ by the inc/ex-GST ratio, within tolerance.
+
+    OfficeMax commonly renders one selling price as both inc GST and ex GST.
+    That ratio is 13.043478%, not evidence of a promotional reduction.
+    """
+    pct = percent_discount(regular_price, sale_price)
+    return pct is not None and abs(pct - GST_ONLY_DISCOUNT_PCT) <= tolerance_pct
+
+
+def close_money(a: float | None, b: float | None, tolerance: float = 0.011) -> bool:
+    return a is not None and b is not None and abs(a - b) <= tolerance
+
+
+def promo_ribbon_labels(html: str) -> list[str]:
+    """Extract genuine primary-product ribbon labels from saved OfficeMax HTML."""
+    labels: list[str] = []
+    scope_match = re.search(r'<aside class=["\']product-ribbons["\']>(.*?)</aside>', html, re.I | re.S)
+    scope = scope_match.group(1) if scope_match else html
+    for src in re.findall(r'<img[^>]+class=["\'][^"\']*product-ribbon-img[^"\']*["\'][^>]+src=["\']([^"\']+)["\']', scope, re.I):
+        filename = urllib.parse.unquote(urllib.parse.urlsplit(src).path.rsplit('/', 1)[-1])
+        stem = filename.rsplit('.', 1)[0]
+        if stem.lower().startswith('hotprice'):
+            label = 'HOT PRICE'
+        elif stem.lower().startswith('multibuyoffer'):
+            label = 'Multi-buy offer'
+        elif stem.lower() == 'promo':
+            label = 'Promo'
+        elif stem.lower().startswith('clearance'):
+            label = 'Clearance'
+        else:
+            label = re.sub(r'[-_]+', ' ', stem).strip()
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def html_has_was_price_evidence(html: str) -> bool:
+    """Detect explicit was/now evidence rather than GST-inclusive/exclusive pairs."""
+    if re.search(r'<(?:s|del)\b', html, re.I) or 'line-through' in html.lower():
+        return True
+    if re.search(r'(?:was-price|price-was|wasprice|rrp-price)', html, re.I):
+        return True
+    without_scripts = re.sub(r'<script\b.*?</script>', ' ', html, flags=re.I | re.S)
+    visible = re.sub(r'<[^>]+>', ' ', without_scripts)
+    visible = ' '.join(visible.split())
+    return bool(re.search(r'\b(?:was|rrp)\b\s*[:\-]?\s*\$\s*\d', visible, re.I))
+
+
+def matching_embedded_product(product_name: str, embedded: list[dict[str, Any]]) -> dict[str, Any] | None:
+    wanted = normalize_name_for_price_match(product_name)
+    for row in embedded:
+        if normalize_name_for_price_match(str(row.get('Description') or row.get('name') or '')) == wanted:
+            return row
+    return None
+
+
+def normalize_name_for_price_match(value: str) -> str:
+    return re.sub(r'\s+', ' ', (value or '').strip().lower())
+
+
+def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[str, Any]], html: str) -> dict[str, Any]:
+    """Normalize one extracted promotion to inc-GST and remove GST-ratio artefacts.
+
+    Returns audit metadata. A regular/sale pair within 0.5 percentage points of
+    the GST-only ratio is treated as a tax-display artifact unless explicit
+    was/now evidence exists in the HTML.
+    """
+    row = matching_embedded_product(item.product_name, embedded)
+    inc = money_number(row.get('PriceForOneInc')) if row else None
+    ex = money_number(row.get('PriceForOneEx')) if row else None
+    explicit_was = html_has_was_price_evidence(html)
+    original = {'regular_price': item.regular_price, 'sale_price': item.sale_price, 'discount_percent': item.discount_percent}
+    artifact = is_gst_representation(item.regular_price, item.sale_price)
+    used_embedded = False
+
+    if inc is not None and ex is not None:
+        sale_matches_ex = close_money(item.sale_price, ex)
+        regular_matches_ex = close_money(item.regular_price, ex)
+        regular_matches_inc = close_money(item.regular_price, inc)
+        # Embedded PriceForOneInc is the authoritative tax-inclusive selling price.
+        item.sale_price = inc
+        used_embedded = True
+        if artifact or regular_matches_inc or regular_matches_ex:
+            if explicit_was:
+                # Keep a genuine was price, converting it when the source display was ex-GST.
+                if item.regular_price is not None and sale_matches_ex and not regular_matches_inc:
+                    item.regular_price = round(item.regular_price * 1.15, 2)
+                pct = percent_discount(item.regular_price, item.sale_price)
+                item.discount_percent = round(pct, 2) if pct is not None else None
+            else:
+                item.regular_price = None
+                item.discount_percent = None
+                if item.discount_text and re.search(r'\d+(?:\.\d+)?\s*%', item.discount_text):
+                    item.discount_text = None
+        elif item.regular_price is not None and item.sale_price is not None:
+            # Conservative fallback: do not infer a discount merely because a promo ribbon exists.
+            if explicit_was:
+                if sale_matches_ex:
+                    item.regular_price = round(item.regular_price * 1.15, 2)
+                pct = percent_discount(item.regular_price, item.sale_price)
+                item.discount_percent = round(pct, 2) if pct is not None else None
+            else:
+                item.regular_price = None
+                item.discount_percent = None
+    elif artifact and not explicit_was:
+        # Without embedded confirmation, the larger value in a GST-ratio pair is normally inc GST.
+        item.sale_price = max(float(item.regular_price), float(item.sale_price))
+        item.regular_price = None
+        item.discount_percent = None
+
+    labels = promo_ribbon_labels(html)
+    if labels:
+        label_text = ', '.join(labels)
+        if not item.promo_text or item.promo_text.strip().lower() in {'promotion', 'promo', 'hot price'}:
+            item.promo_text = label_text
+    return {
+        'original': original,
+        'normalized': {'regular_price': item.regular_price, 'sale_price': item.sale_price, 'discount_percent': item.discount_percent},
+        'gst_ratio_artifact': artifact,
+        'explicit_was_price_evidence': explicit_was,
+        'promo_labels': labels,
+        'used_embedded_price': used_embedded,
+    }
+
+
 def product_link_priority(link: dict[str, str]) -> int:
     path = urllib.parse.urlsplit(link['url']).path.lower()
     score = 0
@@ -232,7 +376,8 @@ Rules:
 - Return only JSON matching the response schema.
 - One promotion record per distinct promoted product, capped at {max_products}.
 - Do not invent missing values; use null.
-- Prices are numeric dollar values when visible; do not include currency symbols in numeric fields. Do not mistake inc-GST and ex-GST representations of the same selling price for regular versus sale prices. If only one selling price is shown, put it in sale_price and leave regular_price null.
+- Prices are numeric dollar values when visible; do not include currency symbols in numeric fields. Do not mistake inc-GST and ex-GST representations of the same selling price for regular versus sale prices. If embedded data contains PriceForOneInc and PriceForOneEx, those are tax representations of one selling price, not a discount. If only one selling price is shown, put it in sale_price and leave regular_price null.
+- Record regular_price and discount_percent only for a genuine was/now price or explicit percentage promotion. A promotional ribbon alone is evidence of a pushed item but is not enough to infer a percentage discount.
 - discount_percent is numeric without the percent sign when explicitly shown or directly computable from regular/sale prices.
 - product_url must be copied from the supplied links when a matching product link is available; do not invent URLs.
 - evidence_text must quote or closely summarize the exact page evidence for the record.
@@ -360,6 +505,7 @@ def extract_page_promotions(
             for item in result.promotions:
                 item.source_page_url = source_url
                 item.product_url = normalize_product_url(item.product_url, source_url)
+                normalize_promotion_price_record(item, embedded, html)
             for service in result.services:
                 service.url = normalize_product_url(service.url, source_url)
             return result, None
