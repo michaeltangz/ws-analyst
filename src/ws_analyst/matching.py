@@ -477,7 +477,7 @@ def run_matching(
             continue
         from .llm_judge import accessory_guardrail_reason
         judge_confidence = float(result.confidence)
-        guardrail_reason = accessory_guardrail_reason(result)
+        guardrail_reason = accessory_guardrail_reason(result, config.get('llm_judge', {}).get('standard_included_features') or [])
         confidence = judge_confidence
         if guardrail_reason and confidence > 0.79:
             confidence = 0.79

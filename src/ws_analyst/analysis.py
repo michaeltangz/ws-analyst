@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, ValidationError
 
 from .db import utc_now
-from .agent_contracts import WriterInput
+from .agent_contracts import ReviewerInput, ReviewResult, WriterInput
 from .agent_runtime import run_structured_agent
 
 NZ_TZ = ZoneInfo('Pacific/Auckland')
@@ -495,10 +495,12 @@ These rows are manual_review and are not accepted findings.
 '''
 
 
-def writer_prose_prompt(analysis: dict[str, Any], retry_errors: list[str] | None = None) -> str:
+def writer_prose_prompt(analysis: dict[str, Any], retry_errors: list[str] | None = None, reviewer_feedback: list[str] | None = None) -> str:
     correction = ''
     if retry_errors:
         correction = '\nCorrect these exact validation errors:\n' + '\n'.join(retry_errors) + '\n'
+    if reviewer_feedback:
+        correction += '\nReviewer feedback to correct without inventing facts:\n' + '\n'.join(reviewer_feedback) + '\n'
     return f'''Write prose for a weekly competitive brief for Warehouse Stationery using ONLY this analysis. We are Warehouse Stationery; competitor is OfficeMax.
 
 Return only JSON exactly like:
@@ -514,6 +516,145 @@ Rules:
 JSON analysis:
 {json.dumps(writer_payload(analysis), ensure_ascii=False)[:18000]}
 '''
+
+def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
+    # Compact structured evidence for review; stable refs, no raw HTML.
+    def evidence_refs(item: dict[str, Any]) -> list[str]:
+        ev = item.get('evidence') or {}
+        return [str(ev[key]) for key in ('competitor_url', 'ws_url', 'llm_response') if ev.get(key)]
+
+    pushes = analysis.get('promotion_pushes', [])
+    return {
+        'run_id': analysis.get('run_id'),
+        'week_of_label': analysis.get('week_of_label'),
+        'evidence_policy': [
+            'WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.',
+            'Tax-inclusive versus tax-exclusive representations are not discounts.',
+            'Promotional ribbons establish pushed items, but percentage discounts require explicit was/now evidence.',
+            'Trend metrics are unavailable because independent weekly history is insufficient.',
+        ],
+        'counts': {
+            'pushed_items': len(pushes),
+            'verified_percentage_discounts': sum(1 for x in pushes if x.get('discount_percent') is not None),
+            'accepted_matches': analysis.get('accepted', 0),
+            'needs_checking': len(analysis.get('needs_checking', [])),
+            'confirmed_gaps': len(analysis.get('gaps_confirmed', [])),
+            'possible_gaps': len(analysis.get('gaps_possible', [])),
+            'different_material_alternatives': len(analysis.get('different_material_alternatives', [])),
+        },
+        'promotion_pushes': [
+            {
+                'product': x.get('product'),
+                'promo_label': x.get('promo_label'),
+                'verified_discount': x.get('discount_percent') is not None,
+                'evidence_refs': [x.get('competitor_url')] if x.get('competitor_url') else [],
+            }
+            for x in pushes
+        ],
+        'price_gaps': [
+            {
+                'product': x.get('product'),
+                'ws_candidate': x.get('ws_candidate'),
+                'category': x.get('category'),
+                'direction': x.get('direction'),
+                'basis': x.get('basis'),
+                'evidence_refs': evidence_refs(x),
+            }
+            for x in analysis.get('price_gaps', [])
+        ],
+        'needs_checking': [
+            {
+                'product': x.get('product'),
+                'candidate': x.get('candidate'),
+                'manual_review_reason': x.get('manual_review_reason'),
+                'llm_reason': x.get('llm_reason'),
+                'evidence_refs': evidence_refs(x),
+            }
+            for x in analysis.get('needs_checking', [])
+        ],
+        'confirmed_gaps': [
+            {'product': x.get('product'), 'type': x.get('type'), 'reason': x.get('reason'), 'evidence_refs': evidence_refs(x)}
+            for x in analysis.get('gaps_confirmed', [])
+        ],
+        'possible_gaps': [
+            {'product': x.get('product'), 'reason': x.get('reason'), 'evidence_refs': evidence_refs(x)}
+            for x in analysis.get('gaps_possible', [])
+        ],
+        'different_material_alternatives': [
+            {'product': x.get('product'), 'type': x.get('type'), 'reason': x.get('reason'), 'evidence_refs': evidence_refs(x)}
+            for x in analysis.get('different_material_alternatives', [])
+        ],
+    }
+
+
+def reviewer_prompt(brief_text: str, evidence_manifest: dict[str, Any], review_attempt: int) -> str:
+    return f'''Review this weekly competitive brief against the evidence manifest. Review attempt {review_attempt}.
+
+Your job is evidentiary review, not copy-editing. Check whether prose claims and recommendations are supported by, or contradict, the manifest. The deterministic tables and numbers were rendered directly from the same analysis and separately validated; do not invent formatting nitpicks. If you believe deterministic data itself is wrong, mark the failure writer_fixable=false.
+
+Rules:
+- status must be "pass" only when there are no failures.
+- status "fail" requires at least one specific failure.
+- A failure is writer-fixable only when the Writer can correct prose/recommendations without changing deterministic data.
+- Do not penalize the brief for saying discounts are unverified; the evidence policy confirms that GST-inclusive/exclusive representations are not discounts.
+- Do not demand trends or hit-rate claims; insufficient weekly history means those must remain unavailable/low confidence.
+- Count the material prose/factual claims you checked in claims_checked.
+
+BRIEF MARKDOWN:
+{brief_text[:28000]}
+
+EVIDENCE MANIFEST:
+{json.dumps(evidence_manifest, ensure_ascii=False)[:22000]}
+'''
+
+
+def validate_review_output(result: ReviewResult) -> ReviewResult:
+    if result.status == 'pass' and result.failures:
+        raise ValueError('review status pass cannot include failures')
+    if result.status == 'fail' and not result.failures:
+        raise ValueError('review status fail requires failures')
+    return result
+
+
+def review_brief(
+    con: sqlite3.Connection,
+    run_id: int,
+    analysis: dict[str, Any],
+    brief_text: str,
+    env: dict[str, str],
+    data_dir: Path,
+    review_attempt: int,
+) -> tuple[ReviewResult, float | None, dict[str, int]]:
+    manifest = build_evidence_manifest(analysis)
+    reviewer_input = ReviewerInput(
+        run_id=run_id,
+        review_attempt=review_attempt,
+        brief_markdown=brief_text,
+        evidence_manifest=manifest,
+    )
+    output, usage, cost, _input_ref, _output_ref = run_structured_agent(
+        con,
+        run_id=run_id,
+        agent_name='reviewer',
+        step_key=f'brief_review_attempt_{review_attempt}',
+        purpose=f'weekly_brief_review:attempt_{review_attempt}',
+        input_model=reviewer_input,
+        input_payload=reviewer_input.model_dump(mode='json'),
+        output_type=ReviewResult,
+        system_prompt='You are a strict evidence reviewer for competitive-analysis briefs. Return only the structured output requested.',
+        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt),
+        model_settings={
+            'max_tokens': 8000,
+            'temperature': 0.0,
+            'openai_reasoning_effort': 'low',
+            'extra_body': {'usage': {'include': True}},
+        },
+        env=env,
+        artifact_root=Path(data_dir) / 'agent_runs' / f'run_{run_id}' / 'reviewer',
+        timeout=180,
+        attempt=review_attempt,
+    )
+    return validate_review_output(output), cost, usage
 
 
 def validate_brief_format(text: str) -> list[str]:
@@ -580,8 +721,15 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
     return errors
 
 
-def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: dict[str, str], data_dir: Path) -> tuple[str, float | None, dict[str, int]]:
-    """Generate a brief with deterministic tables/numbers and LLM-written prose only."""
+def generate_writer_prose(
+    con: sqlite3.Connection,
+    run_id: int,
+    analysis: dict[str, Any],
+    env: dict[str, str],
+    data_dir: Path,
+    writer_round: int = 1,
+    reviewer_feedback: list[str] | None = None,
+) -> tuple[BriefProse, float, dict[str, int]]:
     usage_total = {'input': 0, 'output': 0, 'cache_read': 0, 'cache_write': 0, 'reasoning': 0, 'requests': 0}
     total_cost = 0.0
     prose: BriefProse | None = None
@@ -592,15 +740,15 @@ def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: d
     artifact_root = Path(data_dir) / 'agent_runs' / f'run_{run_id}' / 'writer'
 
     for attempt in (1, 2):
-        prompt = writer_prose_prompt(analysis, errors or None)
-        writer_input = WriterInput(run_id=run_id, analysis=analysis, retry_errors=errors)
+        prompt = writer_prose_prompt(analysis, errors or None, reviewer_feedback)
+        writer_input = WriterInput(run_id=run_id, analysis=analysis, retry_errors=errors, reviewer_feedback=reviewer_feedback or [])
         try:
             output, usage, cost, _input_ref, _output_ref = run_structured_agent(
                 con,
                 run_id=run_id,
                 agent_name='writer',
-                step_key=f'brief_attempt_{attempt}',
-                purpose=f'weekly_brief_prose:attempt_{attempt}',
+                step_key=f'brief_round_{writer_round}_attempt_{attempt}',
+                purpose=f'weekly_brief_prose:round_{writer_round}:attempt_{attempt}',
                 input_model=writer_input,
                 input_payload=writer_input.model_dump(mode='json'),
                 output_type=BriefProse,
@@ -624,33 +772,54 @@ def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: d
             usage_total[key] += int(usage.get(key) or 0)
         total_cost += float(cost or 0.0)
         raw_text = json.dumps(output.model_dump(mode='json'), ensure_ascii=False)
-        (raw_dir / f'weekly_brief_prose_attempt_{attempt}.txt').write_text(raw_text, encoding='utf-8')
+        (raw_dir / f'weekly_brief_prose_round_{writer_round}_attempt_{attempt}.txt').write_text(raw_text, encoding='utf-8')
         prose, errors = validate_writer_prose_payload(output.model_dump(mode='json'))
         if prose is not None:
-            break
+            return prose, total_cost, usage_total
 
     path = Path(data_dir) / 'reports' / f'run_{run_id}'
     path.mkdir(parents=True, exist_ok=True)
-    final_path = path / 'weekly_brief.md'
-    if prose is None:
-        invalid_path = path / 'weekly_brief_prose.invalid.txt'
-        invalid_path.write_text(raw_text, encoding='utf-8')
-        con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', total_cost, utc_now()))
-        con.commit()
-        raise RuntimeError('weekly brief prose failed validation: ' + '; '.join(errors))
+    invalid_path = path / f'weekly_brief_prose_round_{writer_round}.invalid.txt'
+    invalid_path.write_text(raw_text, encoding='utf-8')
+    con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
+                (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', total_cost, utc_now()))
+    con.commit()
+    raise RuntimeError('weekly brief prose failed validation: ' + '; '.join(errors))
 
+
+def write_validated_brief(
+    con: sqlite3.Connection,
+    run_id: int,
+    analysis: dict[str, Any],
+    prose: BriefProse,
+    env: dict[str, str],
+    data_dir: Path,
+    cost_usd: float,
+    record_report: bool = True,
+) -> tuple[str, str]:
     text = render_deterministic_brief(analysis, prose)
     errors = validate_brief_format(text) + validate_brief_content(text, analysis)
+    path = Path(data_dir) / 'reports' / f'run_{run_id}'
+    path.mkdir(parents=True, exist_ok=True)
     if errors:
         invalid_path = path / 'weekly_brief.invalid.md'
         invalid_path.write_text(text, encoding='utf-8')
-        con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', total_cost, utc_now()))
-        con.commit()
+        if record_report:
+            con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (run_id, 'weekly_brief', str(invalid_path), env['OPENROUTER_MODEL'], 'failed_format_check', cost_usd, utc_now()))
+            con.commit()
         raise RuntimeError('weekly brief failed format validation: ' + '; '.join(errors))
+    final_path = path / 'weekly_brief.md'
     final_path.write_text(text, encoding='utf-8')
-    con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
-                (run_id, 'weekly_brief', str(final_path), env['OPENROUTER_MODEL'], 'completed', total_cost, utc_now()))
-    con.commit()
-    return str(final_path), total_cost, usage_total
+    if record_report:
+        con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
+                    (run_id, 'weekly_brief', str(final_path), env['OPENROUTER_MODEL'], 'completed', cost_usd, utc_now()))
+        con.commit()
+    return str(final_path), text
+
+
+def brief(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], env: dict[str, str], data_dir: Path) -> tuple[str, float | None, dict[str, int]]:
+    """Generate a brief with deterministic tables/numbers and LLM-written prose only."""
+    prose, total_cost, usage_total = generate_writer_prose(con, run_id, analysis, env, data_dir)
+    path, _text = write_validated_brief(con, run_id, analysis, prose, env, data_dir, total_cost)
+    return path, total_cost, usage_total

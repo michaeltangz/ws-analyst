@@ -98,6 +98,15 @@ llm_judge:
   max_tokens: 6000
   reasoning_effort: medium
   evidence_chars: 900
+  standard_included_features:
+    - pen shelf
+    - pen tray
+    - penshelf
+    - mounting hardware
+    - wall fixings
+    - concealed wall fixings
+    - tape core
+    - core
 
 analysis:
   seasonal_exclusion_enabled: true

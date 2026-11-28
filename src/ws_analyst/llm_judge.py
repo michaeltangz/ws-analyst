@@ -126,19 +126,27 @@ POSITIVE_ACCESSORY_PATTERNS = [
 ]
 
 
-def accessory_inclusion_sentence(text: str | None) -> str | None:
-    """Return a sentence affirming that the candidate includes an accessory.
+def strip_standard_features(sentence: str, standard_features: list[str] | None = None) -> str:
+    stripped = sentence
+    for feature in standard_features or []:
+        stripped = re.sub(re.escape(feature), ' ', stripped, flags=re.I)
+    return re.sub(r'\s+', ' ', stripped).strip()
 
-    Negative or neutral statements such as "no dispenser", "without holder", or
-    "same as a plain roll" deliberately do not count as inclusion.
+
+def accessory_inclusion_sentence(text: str | None, standard_features: list[str] | None = None) -> str | None:
+    """Return a sentence affirming inclusion of a separately usable accessory.
+
+    Standard components that normally come with the product are stripped before
+    detection. Negative or neutral statements do not count as inclusion.
     """
     for sentence in re.split(r'(?:\.(?=\s|$)|;|\n)+', text or ''):
         sentence = sentence.strip()
-        if not sentence or not re.search(ACCESSORY_WORDS, sentence, re.I):
+        accessory_text = strip_standard_features(sentence, standard_features)
+        if not accessory_text or not re.search(ACCESSORY_WORDS, accessory_text, re.I):
             continue
         if NEGATIVE_ACCESSORY_RE.search(sentence):
             continue
-        if any(re.search(pattern, sentence, re.I) for pattern in POSITIVE_ACCESSORY_PATTERNS):
+        if any(re.search(pattern, accessory_text, re.I) for pattern in POSITIVE_ACCESSORY_PATTERNS):
             return sentence[:300]
     return None
 
@@ -170,9 +178,9 @@ def ensure_accessory_difference_recorded(result: JudgeResult) -> JudgeResult:
     return result
 
 
-def accessory_guardrail_reason(result: JudgeResult) -> str | None:
+def accessory_guardrail_reason(result: JudgeResult, standard_features: list[str] | None = None) -> str | None:
     combined = '. '.join(value for value in [key_differences_text(result), result.reason] if value)
-    return accessory_inclusion_sentence(combined)
+    return accessory_inclusion_sentence(combined, standard_features)
 
 
 def judge_candidates(

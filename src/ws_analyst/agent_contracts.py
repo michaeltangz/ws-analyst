@@ -9,6 +9,7 @@ class WriterInput(BaseModel):
     run_id: int
     analysis: dict[str, Any]
     retry_errors: list[str] = Field(default_factory=list)
+    reviewer_feedback: list[str] = Field(default_factory=list)
 
 
 class MatcherInput(BaseModel):
@@ -16,6 +17,40 @@ class MatcherInput(BaseModel):
     competitor: dict[str, Any]
     candidates: list[dict[str, Any]]
     retry_error: str | None = None
+
+
+class ReviewerInput(BaseModel):
+    run_id: int
+    review_attempt: int
+    brief_markdown: str
+    evidence_manifest: dict[str, Any]
+
+
+class ReviewFailure(BaseModel):
+    section: str
+    claim: str
+    failure_reason: str
+    required_correction: str
+    supporting_evidence_refs: list[str] = Field(default_factory=list)
+    writer_fixable: bool = True
+
+
+class ReviewResult(BaseModel):
+    status: Literal['pass', 'fail']
+    claims_checked: int = Field(ge=0)
+    failures: list[ReviewFailure] = Field(default_factory=list)
+
+
+class WeeklyRunResult(BaseModel):
+    status: Literal['completed', 'degraded', 'failed']
+    run_id: int
+    completed_steps: list[str]
+    failed_step: str | None = None
+    failure_class: str | None = None
+    brief_artifact_ref: str | None = None
+    review_attempts: int = 0
+    total_tokens: int = 0
+    total_cost_usd: float = 0.0
 
 
 class BlockPolicyInput(BaseModel):

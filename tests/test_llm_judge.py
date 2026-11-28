@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from ws_analyst.db import connect, create_run, init_db, insert_agent_step, insert_llm_call, upsert_product, upsert_retailers, utc_now
 from ws_analyst.evaluation import evaluate_ground_truth
+from ws_analyst.config import load_config
 from ws_analyst.llm_judge import JudgeResult, KeyDifferences, accessory_guardrail_reason, validate_judge_result
 from ws_analyst.matching import run_matching
 
@@ -67,7 +68,11 @@ class LlmJudgeTests(unittest.TestCase):
             )
         self.assertIn('includes a dispenser', accessory_guardrail_reason(result('Candidate includes a dispenser; tape dimensions match')))
         self.assertIn('tape dispenser', accessory_guardrail_reason(result('Candidate includes a tape dispenser')))
-        self.assertIn('pen shelf', accessory_guardrail_reason(result('candidate includes pen shelf and concealed wall fixings')))
+        standard = ['pen shelf', 'pen tray', 'penshelf', 'mounting hardware', 'wall fixings', 'concealed wall fixings', 'tape core', 'core']
+        self.assertIsNone(accessory_guardrail_reason(result('candidate is magnetic receptive with pen shelf'), standard))
+        self.assertIsNone(accessory_guardrail_reason(result('candidate includes concealed wall fixings'), standard))
+        self.assertIn('dispenser', accessory_guardrail_reason(result('candidate includes a dispenser'), standard))
+        self.assertIn('mobile stand', accessory_guardrail_reason(result('candidate comes with a mobile stand'), standard))
         self.assertIn('comes with a holder', accessory_guardrail_reason(result('Candidate comes with a holder')))
         self.assertIsNone(accessory_guardrail_reason(result('No dispenser; same as a plain roll')))
         self.assertIsNone(accessory_guardrail_reason(result('Candidate does not include a dispenser')))
@@ -187,6 +192,24 @@ class LlmJudgeTests(unittest.TestCase):
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+    def test_configured_penshelf_whiteboard_standard_features_do_not_trigger_cap(self):
+        def result(text):
+            return JudgeResult(
+                best_candidate_id=1, is_equivalent=True, product_type='whiteboard',
+                key_differences=KeyDifferences(other=text), confidence=0.9, reason='same whiteboard'
+            )
+        standard = load_config().get('llm_judge', {}).get('standard_included_features') or []
+        self.assertIn('pen shelf', standard)
+        self.assertIn('mounting hardware', standard)
+        penshelf = result('WS candidate is a magnetic porcelain whiteboard and includes a Penshelf.')
+        self.assertIsNone(accessory_guardrail_reason(penshelf, standard))
+        fixings = result('WS candidate includes concealed wall fixings.')
+        self.assertIsNone(accessory_guardrail_reason(fixings, standard))
+        dispenser = result('WS candidate includes a dispenser.')
+        self.assertIsNotNone(accessory_guardrail_reason(dispenser, standard))
+        stand = result('WS candidate comes with a mobile stand.')
+        self.assertIsNotNone(accessory_guardrail_reason(stand, standard))
 
 
 if __name__ == '__main__':
