@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .brands import brand_segment, is_house_brand, norm_brand
+from .product_types import core_product_type, reorder_core_product_tokens
 from .db import insert_price_observation, upsert_product, utc_now
 
 TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
@@ -67,8 +68,10 @@ def split_product_terms(name: str, brand: str | None = None) -> dict[str, list[s
 
 def build_search_queries(name: str, brand: str | None) -> tuple[str, str]:
     terms = split_product_terms(name, brand)
-    type_long = ' '.join(terms['product_type_long'])
-    type_short = ' '.join(terms['product_type_short'])
+    long_tokens = reorder_core_product_tokens(name, terms['product_type_long'])
+    short_tokens = reorder_core_product_tokens(name, terms['product_type_short'])
+    type_long = ' '.join(long_tokens)
+    type_short = ' '.join(short_tokens)
     measurements = ' '.join(terms['measurements'])
     packs = ' '.join(terms['packs'])
     size_pack = ' '.join(part for part in [measurements, packs] if part)
@@ -77,7 +80,16 @@ def build_search_queries(name: str, brand: str | None) -> tuple[str, str]:
         # Keep genuine brands such as 3M/Bic/HP, but omit retailer/house brands.
         real_brand = re.sub(r'\s+', ' ', brand).strip()
     query1 = ' '.join(part for part in [real_brand, type_long, size_pack] if part)
-    query2 = ' '.join(part for part in [type_short or type_long, measurements] if part)
+    core = core_product_type(name)
+    if core:
+        # Query 2 is the deliberately broad same-product-type fallback. Keep
+        # the core noun first and use only size/pack constraints; materials such
+        # as acrylic/porcelain belong in the specific query after the noun, not
+        # as standalone search anchors.
+        fallback_spec = measurements or (terms['packs'][0] if terms['packs'] else '')
+        query2 = ' '.join(part for part in [core, fallback_spec] if part)
+    else:
+        query2 = ' '.join(part for part in [type_short or type_long, measurements] if part)
     query1 = re.sub(r'\s+', ' ', query1).strip() or name
     query2 = re.sub(r'\s+', ' ', query2).strip() or query1
     return query1[:180], query2[:180]

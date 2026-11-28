@@ -4,10 +4,12 @@ import difflib
 import json
 import re
 import sqlite3
+from datetime import datetime, timezone
 from typing import Any
 
 from .brands import brand_segment, is_house_brand
 from .db import insert_product_match
+from .product_types import same_core_product_type
 
 
 def norm_text(value: str | None) -> str:
@@ -81,13 +83,27 @@ def _dedupe_key(row: sqlite3.Row) -> str:
 
 
 def dedupe_ws_rows(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
-    """Prefer hand-checked/JSON-LD rows over indirect search rows for the same physical product."""
+    """Prefer hand-checked/JSON-LD rows over indirect search rows for the same physical product.
+
+    Within search evidence, prefer the freshest source_date; older snippets may
+    have stale prices and are retained only as historical evidence.
+    """
     rank = {'manual_csv': 0, 'jsonld': 1, 'search': 2}
+
+    def better(row: sqlite3.Row, old: sqlite3.Row) -> bool:
+        row_rank = rank.get(row['source'], 9)
+        old_rank = rank.get(old['source'], 9)
+        if row_rank != old_rank:
+            return row_rank < old_rank
+        if row['source'] == old['source'] == 'search':
+            return (row['source_date'] or '', int(row['id'])) > (old['source_date'] or '', int(old['id']))
+        return int(row['id']) < int(old['id'])
+
     chosen: dict[str, sqlite3.Row] = {}
     for row in rows:
         key = _dedupe_key(row)
         old = chosen.get(key)
-        if old is None or (rank.get(row['source'], 9), int(row['id'])) < (rank.get(old['source'], 9), int(old['id'])):
+        if old is None or better(row, old):
             chosen[key] = row
     return sorted(chosen.values(), key=lambda r: int(r['id']))
 
@@ -118,7 +134,7 @@ def best_name_matches(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> list[tup
         (row, name_similarity(comp['name'], row['name'], comp['brand'], row['brand']))
         for row in ws_rows
     ]
-    scored.sort(key=lambda item: item[1], reverse=True)
+    scored.sort(key=lambda item: (item[1], item[0]['source_date'] or '', int(item[0]['id'])), reverse=True)
     return scored
 
 
@@ -180,6 +196,28 @@ def search_price_ambiguous(row: sqlite3.Row) -> bool:
         return bool(json.loads(row['source_metadata_json'] or '{}').get('price_ambiguous'))
     except Exception:
         return False
+
+
+def parse_source_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def stale_search_price(row: sqlite3.Row, max_age_days: int = 14) -> bool:
+    if row['source'] != 'search' or row['price'] is None:
+        return False
+    parsed = parse_source_datetime(row['source_date'])
+    if parsed is None:
+        return True
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return age.days >= max_age_days
 
 
 def match_brand_segment(comp: sqlite3.Row, ws_row: sqlite3.Row | None) -> str:
@@ -451,9 +489,16 @@ def run_matching(
         if result.best_candidate_id is None:
             details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
             details.update(llm_common)
+            same_type_seen = any(same_core_product_type(comp['name'], row['name']) for row in judge_rows)
+            details['search_candidate_quality'] = 'same_type_rejected' if same_type_seen else 'unrelated_search_results'
+            rejection_basis = (
+                'same-type candidate rejected on format/spec; confirmed range gap'
+                if same_type_seen else
+                'search returned unrelated items; not a confirmed range gap'
+            )
             insert_product_match(
                 con, run_id, int(comp['id']), None, 'name', 0.0, 'no_match',
-                f"LLM judge rejected all candidates as not the same kind of product: {result.reason}; match_type=equivalent; {price_evidence(details)}",
+                f"LLM judge rejected all candidates as not the same kind of product: {result.reason}; {rejection_basis}; match_type=equivalent; {price_evidence(details)}",
                 details,
             )
             summary['inserted'] += 1
@@ -494,7 +539,8 @@ def run_matching(
             status = 'no_match'
         no_search_price = selected['source'] == 'search' and selected['price'] is None
         ambiguous_search_price = search_price_ambiguous(selected)
-        if no_search_price or ambiguous_search_price:
+        stale_price = stale_search_price(selected)
+        if no_search_price or ambiguous_search_price or stale_price:
             if status == 'auto_matched':
                 status = 'manual_review'
         details = add_rule_details(match_details(comp, selected, 'equivalent'), rule)
@@ -509,6 +555,8 @@ def run_matching(
             evidence += '; search result had no price, forced manual review'
         if ambiguous_search_price:
             evidence += '; search price was ambiguous, forced manual review'
+        if stale_price:
+            evidence += '; search price is older than 14 days, forced manual review'
         evidence += '; ' + price_evidence(details)
         insert_product_match(con, run_id, int(comp['id']), int(selected['id']), 'name', confidence, status, evidence, details)
         summary['inserted'] += 1

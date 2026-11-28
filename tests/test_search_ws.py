@@ -23,13 +23,27 @@ class SearchWsTests(unittest.TestCase):
     def test_house_brand_dropped_and_real_brand_kept(self):
         q1, q2 = build_search_queries('OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'OFFICEMAX')
         self.assertNotIn('officemax', q1.lower())
-        self.assertIn('medium duty packaging tape', q1)
+        self.assertTrue(q1.startswith('packaging tape'))
+        self.assertIn('medium duty', q1)
         self.assertIn('48mm', q1)
         self.assertIn('100m', q1)
         self.assertNotIn('carton', q2)
         q1_brand, _ = build_search_queries('3M Scotch Tape 18mm x 33m', '3M')
         self.assertTrue(q1_brand.startswith('3M '))
         self.assertNotIn(' 3m ', q1_brand.lower() + ' ')
+
+    def test_core_product_noun_leads_material_modifiers(self):
+        q1, q2 = build_search_queries('OfficeMax Acrylic Whiteboard Magnetic 1200 x 1500mm', 'OFFICEMAX')
+        self.assertTrue(q1.startswith('whiteboard acrylic'))
+        self.assertEqual(q2, 'whiteboard 1200x1500mm')
+        q1, _ = build_search_queries('OfficeMax Porcelain Whiteboard Magnetic 600 x 900mm', 'OFFICEMAX')
+        self.assertTrue(q1.startswith('whiteboard porcelain'))
+        q1, _ = build_search_queries('OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12', 'OFFICEMAX')
+        self.assertTrue(q1.startswith('foldback clip'))
+        q1, _ = build_search_queries('OfficeMax Hot Paper Cups Double Wall 400ml, Carton of 500', 'OFFICEMAX')
+        self.assertTrue(q1.startswith('paper cup'))
+        q1, _ = build_search_queries('OfficeMax Vehicle & Lone Worker First Aid Kit 27 Piece', 'OFFICEMAX')
+        self.assertTrue(q1.startswith('first aid kit'))
 
     def test_price_parsing_and_url_filter(self):
         parsed = parse_snippet_price('WS Tape', 'Was $8.99, now $5.99 incl GST')

@@ -49,6 +49,7 @@ def candidate_payload(row: sqlite3.Row, evidence_chars: int) -> dict[str, Any]:
         'name': row['name'],
         'brand': row['brand'],
         'source': row['source'],
+        'source_date': row['source_date'],
         'price_incl_gst': price,
         'price_confidence': row['price_confidence'] if 'price_confidence' in row.keys() else None,
         'parsed_quantity': quantity['quantity'],

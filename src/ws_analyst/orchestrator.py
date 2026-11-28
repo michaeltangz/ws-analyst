@@ -8,11 +8,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import logfire
+
 from .agent_contracts import WeeklyRunResult
 from .analysis import analyze, generate_writer_prose, review_brief, write_validated_brief
 from .agent_runtime import configure_monitoring, write_json_artifact
-from .config import DATA_DIR, DB_PATH, load_environment
-from .db import connect, create_run, finish_run, init_db, insert_agent_step, utc_now
+from .collector import collect_retailer_pages, collection_urls
+from .config import DATA_DIR, DB_PATH, ensure_data_dirs, load_config, load_environment
+from .discovery import discover_retailer_pages
+from .fresh_pipeline import extract_and_enrich, search_and_match
+from .db import connect, create_run, finish_run, init_db, insert_agent_step, upsert_retailers, utc_now
 
 EXPECTED_RUN18_INVARIANTS = {
     'accepted_matches': 5,
@@ -87,7 +92,7 @@ def review_feedback_lines(failures) -> list[str]:
     ]
 
 
-def run_dev_replay(run_id: int = 18) -> WeeklyRunResult:
+def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: str = 'dev_replay') -> WeeklyRunResult:
     """Run the deterministic run-18 regression using saved match judgments.
 
     No collection, browser automation, WS fetches, or Tavily calls are made. The
@@ -109,7 +114,9 @@ def run_dev_replay(run_id: int = 18) -> WeeklyRunResult:
     feedback: list[str] = []
     final_status = 'failed'
     current_step = 'analysis'
-    details: dict[str, Any] = {'mode': 'dev_replay', 'run_id': run_id, 'collection': 'not_performed', 'tavily': 'not_called'}
+    details: dict[str, Any] = {'mode': mode_label, 'run_id': run_id}
+    if mode_label == 'dev_replay':
+        details.update({'collection': 'not_performed', 'tavily': 'not_called'})
     artifact_ref: str | None = None
 
     try:
@@ -136,9 +143,22 @@ def run_dev_replay(run_id: int = 18) -> WeeklyRunResult:
             completed.append(f'deterministic_render_validate_round_{review_round}')
 
             current_step = f'reviewer_attempt_{review_round}'
-            review, review_cost, review_usage = review_brief(
-                con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
-            )
+            try:
+                review, review_cost, review_usage = review_brief(
+                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round,
+                )
+            except ValueError as exc:
+                if type(exc).__name__ != 'UnexpectedModelBehavior' and 'requires failures' not in str(exc):
+                    raise
+                # A status/failures contradiction is malformed reviewer output, not
+                # evidence of a brief defect. Retry the Reviewer once at a distinct
+                # diagnostic attempt number; this does not consume the Writer retry.
+                review, retry_cost, retry_usage = review_brief(
+                    con, run_id, analysis, brief_text, env, DATA_DIR, review_attempt=review_round + 100, correction=str(exc),
+                )
+                review_cost = float(review_cost or 0.0) + float(retry_cost or 0.0)
+                for key in review_usage:
+                    review_usage[key] = int(review_usage.get(key) or 0) + int(retry_usage.get(key) or 0)
             review_attempts = review_round
             total_cost += float(review_cost or 0.0)
             add_usage(totals, review_usage)
@@ -187,9 +207,9 @@ def run_dev_replay(run_id: int = 18) -> WeeklyRunResult:
     )
     details['result'] = result.model_dump(mode='json')
     details['usage'] = totals
-    artifact_ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'orchestrator' / 'dev_replay_result.json', details)
+    artifact_ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'orchestrator' / f'{step_key}_result.json', details)
     insert_agent_step(
-        con, run_id, 'orchestrator', 'dev_replay', 1, result.status, None, artifact_ref,
+        con, run_id, 'orchestrator', step_key, 1, result.status, None, artifact_ref,
         0, 0, 0, total_cost, started, utc_now(), failure_class if final_status != 'completed' else None,
     )
     return result
@@ -224,34 +244,87 @@ def run_script_step(con, control_run_id: int, agent: str, step_key: str, cmd: li
 
 
 def run_fresh_or_scheduled(mode: str) -> WeeklyRunResult:
-    """Minimal fresh OfficeMax orchestration wrapping the existing Scout/Extractor flow."""
+    """Run one fresh OfficeMax job in one database run and one Logfire trace."""
     configure_monitoring()
-    root = Path(__file__).resolve().parents[2]
-    py = root / '.venv' / 'bin' / 'python'
+    ensure_data_dirs()
+    env = load_environment()
+    config = load_config()
     con = connect(DB_PATH); init_db(con)
-    control_run_id = create_run(con, f'{mode} OfficeMax orchestration')
-    steps = [
-        ('scout', 'discover_collect', [str(py), 'scripts/run_milestone2.py', '--retailers', 'officemax']),
-        ('extractor', 'extract_enrich', [str(py), 'scripts/run_milestone3.py', '--retailer', 'officemax', '--skip-ws-fetch']),
-        ('matcher', 'search_match', [str(py), 'scripts/run_search_matching.py', '--no-cache']),
-    ]
-    outputs = {}
-    failed_step = None
-    analysis_run_id = None
-    for agent, key, cmd in steps:
-        ok, parsed = run_script_step(con, control_run_id, agent, key, cmd, root)
-        outputs[key] = parsed
-        if not ok:
-            failed_step = agent
-            break
-    if not failed_step:
-        analysis_run_id = int(outputs['search_match'].get('run_id'))
-        result = run_dev_replay(analysis_run_id)
-    else:
-        result = WeeklyRunResult(status='failed', run_id=control_run_id, completed_steps=list(outputs), failed_step=failed_step, failure_class='step_nonzero_exit')
-    details = {'control_run_id': control_run_id, 'analysis_run_id': analysis_run_id, 'mode': mode, 'steps': outputs, 'result': result.model_dump(mode='json')}
-    ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{control_run_id}' / 'orchestrator' / 'fresh_result.json', details)
-    finish_run(con, control_run_id, 'completed' if result.status == 'completed' else 'failed', f'analysis_run_id={analysis_run_id}; result_ref={ref}')
+    retailer_ids = upsert_retailers(con, config['retailers'])
+    retailer_key = 'officemax'
+    retailer_id = retailer_ids[retailer_key]
+    ws_retailer_id = retailer_ids['warehousestationery']
+    site = config['retailers'][retailer_key]
+    run_id = create_run(con, f'{mode} OfficeMax single-run orchestration')
+    started = utc_now()
+    outputs: dict[str, Any] = {}
+    completed_steps: list[str] = []
+    failed_step: str | None = None
+    failure_class: str | None = None
+    result: WeeklyRunResult | None = None
+
+    with logfire.span('weekly_pipeline_run', run_id=run_id, mode=mode, retailer=retailer_key):
+        try:
+            # Scout: existing browser-use discovery, then deterministic polite collection.
+            step_started = utc_now()
+            with logfire.span('scout_discovery_collection', run_id=run_id):
+                discovery = discover_retailer_pages(con, run_id, retailer_key, retailer_id, site, env, config, DATA_DIR)
+                limit = int(config['collection']['max_pages_per_site'])
+                rows = con.execute(
+                    'SELECT url,label FROM discovered_pages WHERE retailer_id=? AND active=1 ORDER BY id LIMIT ?',
+                    (retailer_id, max(0, limit - 1)),
+                ).fetchall()
+                urls = collection_urls(site, rows, limit)
+                collection = collect_retailer_pages(con, run_id, retailer_key, retailer_id, site, urls, DATA_DIR, config)
+            scout_output = {'discovery': discovery, 'collection': collection, 'urls_attempted': urls}
+            ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'scout' / 'discover_collect.json', scout_output)
+            usage = con.execute(
+                "SELECT COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(reasoning_tokens),0),COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE run_id=? AND purpose LIKE 'discovery%'",
+                (run_id,),
+            ).fetchone()
+            hard_block = bool(collection.get('blocked') or discovery.get('blocked'))
+            scout_status = 'failed' if hard_block else 'completed'
+            insert_agent_step(con, run_id, 'scout', 'discover_collect', 1, scout_status, None, ref, int(usage[0]), int(usage[1]), int(usage[2]), float(usage[3] or 0), step_started, utc_now(), 'hard_collection_block' if hard_block else None)
+            outputs['discover_collect'] = scout_output
+            completed_steps.append('scout')
+            if hard_block:
+                raise RuntimeError('OfficeMax discovery/collection hit deterministic hard block')
+
+            # Extractor: structured extraction plus deterministic product-page enrichment.
+            step_started = utc_now()
+            with logfire.span('extractor_extract_enrich', run_id=run_id):
+                extraction = extract_and_enrich(con, run_id, retailer_id, site, env, config)
+            ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'extractor' / 'extract_enrich.json', extraction)
+            insert_agent_step(con, run_id, 'extractor', 'extract_enrich_deterministic', 1, 'completed', None, ref, 0, 0, 0, 0.0, step_started, utc_now(), None)
+            outputs['extract_enrich'] = extraction
+            completed_steps.append('extractor')
+            competitor_ids = {int(x) for x in extraction.get('competitor_product_ids') or []}
+            if not competitor_ids:
+                raise RuntimeError('no competitor products enriched for current run')
+
+            # Matcher: fresh Tavily search plus Matcher judgments.
+            step_started = utc_now()
+            with logfire.span('matcher_search_match', run_id=run_id):
+                matching = search_and_match(con, run_id, retailer_id, ws_retailer_id, competitor_ids, env, config)
+            ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'matcher' / 'search_match.json', matching)
+            insert_agent_step(con, run_id, 'matcher', 'search_match_deterministic', 1, 'completed', None, ref, 0, 0, 0, 0.0, step_started, utc_now(), None)
+            outputs['search_match'] = matching
+            completed_steps.append('matcher_search')
+
+            # Deterministic analysis plus Writer/Reviewer cycle in the same run.
+            result = run_dev_replay(run_id, step_key='analysis_writer_reviewer', mode_label=mode)
+        except Exception as exc:
+            failed_step = failed_step or (completed_steps[-1] if completed_steps else 'scout')
+            failure_class = type(exc).__name__
+            outputs['error'] = str(exc)[:2000]
+            result = WeeklyRunResult(
+                status='failed', run_id=run_id, completed_steps=completed_steps,
+                failed_step=failed_step, failure_class=failure_class,
+            )
+
+    details = {'run_id': run_id, 'mode': mode, 'single_run': True, 'steps': outputs, 'result': result.model_dump(mode='json')}
+    ref = write_json_artifact(DATA_DIR / 'agent_runs' / f'run_{run_id}' / 'orchestrator' / 'fresh_result.json', details)
+    finish_run(con, run_id, 'completed' if result.status == 'completed' else 'failed', f'result_ref={ref}')
     print(json.dumps(details, indent=2, ensure_ascii=False))
     return result
 

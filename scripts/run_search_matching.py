@@ -165,12 +165,20 @@ def main() -> int:
         manual_ids = {int(row[0]) for row in con.execute("SELECT id FROM products WHERE retailer_id=? AND source='manual_csv'", (ws_retailer_id,))}
         include_manual = bool(config.get('llm_judge', {}).get('include_manual_csv_in_pool', False)) or args.include_manual_in_pool
         use_llm = bool(config.get('llm_judge', {}).get('enabled', False)) and not args.rule_only
-        match_pool_ids = current_search_ids | manual_ids if include_manual else set(current_search_ids)
+        # Match against every accumulated WS search product, not only this
+        # week's query results. Re-seen URLs are updated in place, preserving
+        # the freshest source_date for that URL.
+        historical_search_ids = {
+            int(row[0]) for row in con.execute(
+                "SELECT id FROM products WHERE retailer_id=? AND source='search'", (ws_retailer_id,)
+            )
+        }
+        match_pool_ids = historical_search_ids | manual_ids if include_manual else set(historical_search_ids)
         match_summary = run_matching(
             con, run_id, retailer_id, ws_retailer_id, config,
             {int(row["id"]) for row in products}, match_pool_ids,
             env=env, data_dir=DATA_DIR, use_llm_judge=use_llm,
-            candidate_map=candidate_map if use_llm else None,
+            candidate_map=None,
         )
         output['llm_judge_enabled'] = use_llm
         output['manual_csv_in_candidate_pool'] = include_manual

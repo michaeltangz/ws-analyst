@@ -246,10 +246,18 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
                 if persist:
                     add_find(con, run_id, r['competitor_product_id'], None, 'different_material_alternative', 'low', r['cn'], gap, ev)
             elif r['llm_is_equivalent'] == 0 and r['llm_reason']:
-                gap = {'product': r['cn'], 'type': r['llm_product_type'], 'reason': r['llm_reason'], 'evidence': ev}
-                out['gaps_confirmed'].append(gap)
-                if persist:
-                    add_find(con, run_id, r['competitor_product_id'], None, 'confirmed_assortment_gap', 'medium', r['cn'], gap, ev)
+                unrelated_search = 'search returned unrelated items' in (r['evidence'] or '')
+                if unrelated_search:
+                    reason = 'search returned unrelated items: ' + (r['llm_reason'] or '')
+                    gap = {'product': r['cn'], 'reason': reason, 'evidence': ev}
+                    out['gaps_possible'].append(gap)
+                    if persist:
+                        add_find(con, run_id, r['competitor_product_id'], None, 'possible_assortment_gap', 'low', r['cn'], gap, ev)
+                else:
+                    gap = {'product': r['cn'], 'type': r['llm_product_type'], 'reason': r['llm_reason'], 'evidence': ev}
+                    out['gaps_confirmed'].append(gap)
+                    if persist:
+                        add_find(con, run_id, r['competitor_product_id'], None, 'confirmed_assortment_gap', 'medium', r['cn'], gap, ev)
             elif not r['llm_product_type']:
                 gap = {'product': r['cn'], 'reason': 'search found nothing', 'evidence': ev}
                 out['gaps_possible'].append(gap)
@@ -465,7 +473,7 @@ All prices in this section are GST-inclusive. Promotional ribbons are evidence o
 
 {render_gap_items(analysis.get('gaps_confirmed', []))}
 
-**Possible gaps — search found nothing; not confirmed range gaps:**
+**Possible gaps — search found nothing or unrelated items; not confirmed range gaps:**
 
 {render_gap_items(analysis.get('gaps_possible', []))}
 
@@ -624,6 +632,7 @@ def review_brief(
     env: dict[str, str],
     data_dir: Path,
     review_attempt: int,
+    correction: str | None = None,
 ) -> tuple[ReviewResult, float | None, dict[str, int]]:
     manifest = build_evidence_manifest(analysis)
     reviewer_input = ReviewerInput(
@@ -642,7 +651,7 @@ def review_brief(
         input_payload=reviewer_input.model_dump(mode='json'),
         output_type=ReviewResult,
         system_prompt='You are a strict evidence reviewer for competitive-analysis briefs. Return only the structured output requested.',
-        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt),
+        user_prompt=reviewer_prompt(brief_text, manifest, review_attempt) + ((('\nCorrect this malformed prior review response: ' + correction + '\n') if correction else '')),
         model_settings={
             'max_tokens': 8000,
             'temperature': 0.0,
