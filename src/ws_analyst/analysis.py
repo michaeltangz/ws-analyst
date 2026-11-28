@@ -49,16 +49,26 @@ def analyze(con,run_id):
     gap={'product':r['cn'],'type':r['llm_product_type'],'reason':r['llm_reason'],'evidence':ev};out['gaps_confirmed'].append(gap);add_find(con,run_id,r['competitor_product_id'],None,'confirmed_assortment_gap','medium',r['cn'],gap,ev)
    elif not r['llm_product_type']:
     gap={'product':r['cn'],'reason':'search found nothing','evidence':ev};out['gaps_possible'].append(gap);add_find(con,run_id,r['competitor_product_id'],None,'possible_assortment_gap','low',r['cn'],gap,ev)
- # Limited promotional frequency/hit-score observations. With one run these are descriptive, not trends.
- promo_rows=con.execute('select product_name,product_url,count(*) c,count(distinct source_page_url) pages from promotions group by coalesce(product_url,product_name)').fetchall()
- total_promo_runs=con.execute('select count(distinct run_id) from promotions').fetchone()[0] or 0
- out['promotion_observations']=[]
+ # Limited promotional frequency/hit-score observations. Dedupe to one
+ # observation per normalized product per extraction run before scoring.
+ promo_rows=con.execute('select run_id,product_name,product_url,source_page_url from promotions').fetchall()
+ grouped={}
  for pr in promo_rows:
-  appearances=int(pr['c']); pages=int(pr['pages'])
-  hit=round(.4*(1/total_promo_runs if total_promo_runs else 0)+.25*min(1.0,(pages-1)/3)+.2*0+.15*0,4)
-  item={'product':pr['product_name'],'run_appearances':appearances,'deal_pages':pages,'promo_frequency':'n/a — insufficient history','hit_score':hit,'hit_score_confidence':'low — one run'}
+  key=(int(pr['run_id']), (pr['product_url'] or pr['product_name'] or '').strip().lower())
+  if not key[1]: continue
+  g=grouped.setdefault(key,{'run_id':int(pr['run_id']),'product':pr['product_name'],'url':pr['product_url'],'pages':set()})
+  if pr['source_page_url']: g['pages'].add(pr['source_page_url'])
+ total_promo_runs=len({int(r['run_id']) for r in promo_rows})
+ runs_by_product={}
+ for g in grouped.values(): runs_by_product.setdefault((g['url'] or g['product'] or '').lower(),set()).add(g['run_id'])
+ out['promotion_observations']=[]
+ for g in sorted(grouped.values(),key=lambda x:(x['run_id'],x['product'] or '')):
+  pkey=(g['url'] or g['product'] or '').lower(); runs_seen=len(runs_by_product.get(pkey,set()))
+  freq=(runs_seen/total_promo_runs) if total_promo_runs else 0
+  hit=round(.4*freq+.25*min(1.0,max(0,len(g['pages'])-1)/3)+.2*0+.15*0,4)
+  item={'product':g['product'],'promotion_run_id':g['run_id'],'deal_pages':len(g['pages']),'runs_seen':runs_seen,'promotion_runs_total':total_promo_runs,'promo_frequency':'n/a — insufficient independent weekly history','hit_score':hit,'hit_score_confidence':'low — insufficient independent weekly history'}
   out['promotion_observations'].append(item)
-  add_find(con,run_id,None,None,'hit_score','low',pr['product_name'],item,{'competitor_url':pr['product_url'],'screenshot':'unavailable — search evidence'})
+  add_find(con,run_id,None,None,'hit_score','low',g['product'],item,{'competitor_url':g['url'],'screenshot':'unavailable — search evidence'})
  for cat in out['categories'].values():
   ds=cat.pop('deltas');cat['mean_abs_delta']=round(sum(ds)/len(ds),4)
  con.execute('INSERT INTO analysis_results(run_id,metric_type,segment,value_json,seasonal_flags,created_at) VALUES(?,?,?,?,?,?)',(run_id,'summary','all',json.dumps(out),json.dumps(flags),utc_now()));con.commit()
