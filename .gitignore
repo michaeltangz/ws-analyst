@@ -1,6 +1,9 @@
 .env
 .venv/
-data/
+data/*
+!data/manual/
+!data/manual/*.csv
+!data/manual/*.md
 __pycache__/
 *.pyc
 .pytest_cache/
