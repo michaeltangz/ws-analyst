@@ -1,0 +1,8 @@
+{
+  "name": "ws-competitor-weekly-brief",
+  "enabled": false,
+  "timezone": "Pacific/Auckland",
+  "schedule": "Sunday 22:00 Pacific/Auckland",
+  "note": "Prepared only; do not enable until manual end-to-end pipeline test is approved. WhatsApp notification must remain disabled until approved.",
+  "pipeline": ["collect", "extract", "enrich", "search", "match", "analyse", "report", "notify"]
+}

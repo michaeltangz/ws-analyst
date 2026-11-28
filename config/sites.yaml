@@ -98,3 +98,11 @@ llm_judge:
   max_tokens: 6000
   reasoning_effort: medium
   evidence_chars: 900
+
+analysis:
+  seasonal_exclusion_enabled: true
+  hit_score:
+    promo_frequency: 0.40
+    repeat_deal_appearances: 0.25
+    price_changes: 0.20
+    out_of_stock: 0.15
