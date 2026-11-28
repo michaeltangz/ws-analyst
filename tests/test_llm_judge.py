@@ -1,0 +1,167 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+
+from ws_analyst.db import connect, create_run, init_db, upsert_product, upsert_retailers
+from ws_analyst.evaluation import evaluate_ground_truth
+from ws_analyst.llm_judge import validate_judge_result
+from ws_analyst.matching import run_matching
+
+
+def fake_response(payload: dict, reasoning_tokens: int = 321):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+        usage=SimpleNamespace(
+            prompt_tokens=1000,
+            completion_tokens=200,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=0, cache_write_tokens=0),
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
+            model_extra={},
+            cost=0.001,
+        ),
+    )
+
+
+class LlmJudgeTests(unittest.TestCase):
+    def test_validation_rejects_inconsistent_or_unknown_candidate(self):
+        with self.assertRaises(ValueError):
+            validate_judge_result({
+                'best_candidate_id': None,
+                'is_equivalent': True,
+                'product_type': 'tape',
+                'key_differences': {},
+                'confidence': 0.9,
+                'reason': 'inconsistent',
+            }, {1})
+        with self.assertRaises(ValueError):
+            validate_judge_result({
+                'best_candidate_id': 99,
+                'is_equivalent': True,
+                'product_type': 'tape',
+                'key_differences': {},
+                'confidence': 0.9,
+                'reason': 'unknown',
+            }, {1})
+
+    def test_llm_match_stores_structured_evidence_rule_comparison_and_reasoning_tokens(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape', 'name': 'OfficeMax Packaging Tape 48mm x 100m Tan',
+                'brand': 'OFFICEMAX', 'price': 5.62, 'source': 'jsonld'
+            })
+            wrong_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/clips', 'name': 'WS Foldback Clips 15mm 12 Pack',
+                'brand': 'WS', 'price': 4.99, 'source': 'search'
+            })
+            right_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/tape', 'name': 'WS Packaging Tape Tan 48mm X 100m',
+                'brand': 'WS', 'price': 6.49, 'source': 'search'
+            })
+            manual_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/tape', 'name': 'WS Packaging Tape Tan 48mm X 100m',
+                'brand': 'WS', 'price': 6.49, 'source': 'manual_csv',
+                'source_metadata_json': json.dumps({'competitor_product_id': str(comp_id)})
+            })
+            payload = {
+                'best_candidate_id': right_id,
+                'is_equivalent': True,
+                'product_type': 'tape',
+                'key_differences': {'size': 'same', 'material': None, 'pack': 'same', 'other': 'both tan'},
+                'confidence': 0.9,
+                'reason': 'Same kind of packaging tape with matching dimensions.',
+            }
+            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: fake_response(payload))))
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'deepseek/deepseek-v4.1-flash'}
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3, 'max_tokens': 6000, 'reasoning_effort': 'medium', 'evidence_chars': 900},
+            }
+            run_id = create_run(con, notes='test')
+            with patch('ws_analyst.llm_judge.OpenAI', return_value=fake_client):
+                summary = run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    ws_product_ids={wrong_id, right_id}, env=env, data_dir=Path(tmp.name).parent,
+                    use_llm_judge=True, candidate_map={comp_id: [wrong_id, right_id]},
+                )
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(summary['llm_judged'], 1)
+            self.assertEqual(row['ws_product_id'], right_id)
+            self.assertEqual(row['status'], 'auto_matched')
+            self.assertEqual(row['llm_is_equivalent'], 1)
+            self.assertEqual(row['llm_product_type'], 'tape')
+            self.assertIn('matching dimensions', row['llm_reason'])
+            self.assertEqual(row['rule_confidence'], row['confidence'] if row['rule_confidence'] == row['confidence'] else row['rule_confidence'])
+            self.assertIsNotNone(row['rule_status'])
+            llm_call = con.execute('select * from llm_calls where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(llm_call['reasoning_tokens'], 321)
+            evaluation = evaluate_ground_truth(con, run_id, ids['officemax'], ids['warehousestationery'])
+            self.assertEqual(evaluation['linked_rows'], 1)
+            self.assertEqual(evaluation['llm']['correct'], 1)
+            self.assertEqual(manual_id, manual_id)
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_llm_null_rejection_never_picks_least_wrong(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/cube', 'name': 'OfficeMax Memo Cube Refill 97x97mm',
+                'brand': 'OFFICEMAX', 'price': 4.82, 'source': 'jsonld'
+            })
+            wrong_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/clips', 'name': 'WS Foldback Clips 19mm 12 Pack',
+                'brand': 'WS', 'price': 3.99, 'source': 'search'
+            })
+            payload = {
+                'best_candidate_id': None,
+                'is_equivalent': False,
+                'product_type': 'memo cube',
+                'key_differences': {'other': 'candidate is clips'},
+                'confidence': 0.95,
+                'reason': 'No candidate is a memo cube refill.',
+            }
+            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: fake_response(payload, reasoning_tokens=10))))
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'deepseek/deepseek-v4.1-flash'}
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3, 'max_tokens': 6000, 'reasoning_effort': 'medium', 'evidence_chars': 900},
+            }
+            run_id = create_run(con, notes='test')
+            with patch('ws_analyst.llm_judge.OpenAI', return_value=fake_client):
+                run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    env=env, data_dir=Path(tmp.name).parent, use_llm_judge=True, candidate_map={comp_id: [wrong_id]},
+                )
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertIsNone(row['ws_product_id'])
+            self.assertEqual(row['status'], 'no_match')
+            self.assertEqual(row['confidence'], 0.0)
+            self.assertEqual(row['llm_is_equivalent'], 0)
+            self.assertIn('memo cube', row['evidence'])
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

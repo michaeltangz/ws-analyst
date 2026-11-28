@@ -253,6 +253,60 @@ def insert_exact_match(
     )
 
 
+def rule_evaluation(
+    comp: sqlite3.Row,
+    scored: list[tuple[sqlite3.Row, float]],
+    auto_threshold: float,
+    review_threshold: float,
+    close_delta: float,
+) -> dict[str, Any]:
+    if not scored:
+        return {'row': None, 'confidence': 0.0, 'status': 'no_match', 'close_second': False, 'second_score': 0.0}
+    top_row, top_score = scored[0]
+    second_score = scored[1][1] if len(scored) > 1 else 0.0
+    close_second = (top_score - second_score) <= close_delta
+    no_search_price = top_row['source'] == 'search' and top_row['price'] is None
+    ambiguous_search_price = search_price_ambiguous(top_row)
+    if top_score < review_threshold:
+        status = 'no_match'
+    elif top_score >= auto_threshold and not close_second and not no_search_price and not ambiguous_search_price:
+        status = 'auto_matched'
+    else:
+        status = 'manual_review'
+    return {
+        'row': top_row,
+        'confidence': float(top_score),
+        'status': status,
+        'close_second': close_second,
+        'second_score': float(second_score),
+    }
+
+
+def add_rule_details(details: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any]:
+    row = rule.get('row')
+    details = dict(details)
+    details.update({
+        'rule_ws_product_id': int(row['id']) if row is not None else None,
+        'rule_confidence': rule.get('confidence'),
+        'rule_status': rule.get('status'),
+    })
+    return details
+
+
+def insert_llm_no_candidate(
+    con: sqlite3.Connection,
+    run_id: int,
+    comp: sqlite3.Row,
+    rule: dict[str, Any],
+    reason: str,
+) -> None:
+    details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+    insert_product_match(
+        con, run_id, int(comp['id']), None, 'name', 0.0, 'no_match',
+        reason + '; match_type=equivalent; ' + price_evidence(details), details,
+    )
+
+
 def run_matching(
     con: sqlite3.Connection,
     run_id: int,
@@ -261,6 +315,10 @@ def run_matching(
     config: dict[str, Any],
     competitor_product_ids: set[int] | None = None,
     ws_product_ids: set[int] | None = None,
+    env: dict[str, str] | None = None,
+    data_dir: Any = None,
+    use_llm_judge: bool = False,
+    candidate_map: dict[int, list[int]] | None = None,
 ) -> dict[str, Any]:
     match_cfg = config['matching']
     auto_threshold = float(match_cfg['auto_threshold'])
@@ -273,11 +331,12 @@ def run_matching(
     if ws_product_ids is not None:
         all_ws_rows = [row for row in all_ws_rows if int(row["id"]) in ws_product_ids]
     ws_rows = dedupe_ws_rows(all_ws_rows)
+    rows_by_id = {int(row['id']): row for row in ws_rows}
     summary: dict[str, Any] = {
         'competitor_products': len(competitors), 'ws_products': len(all_ws_rows),
         'ws_products_after_dedupe': len(ws_rows), 'inserted': 0, 'auto_matched': 0,
         'manual_review': 0, 'no_match': 0, 'no_ws_source': 0, 'identical': 0, 'equivalent': 0,
-        'house_brand_segment': 0,
+        'house_brand_segment': 0, 'llm_judged': 0, 'llm_errors': 0, 'llm_rejected': 0,
     }
     for comp in competitors:
         if not ws_rows:
@@ -309,44 +368,136 @@ def run_matching(
             summary['identical'] += 1
             summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
             continue
-        scored = best_name_matches(comp, ws_rows)
-        if not scored or scored[0][1] < review_threshold:
-            best = scored[0] if scored else (None, 0.0)
-            ws_row = best[0]
-            ws_id = int(ws_row['id']) if ws_row is not None else None
-            details = match_details(comp, ws_row, 'equivalent')
+
+        if candidate_map is not None:
+            pool = [rows_by_id[pid] for pid in candidate_map.get(int(comp['id']), []) if pid in rows_by_id]
+        else:
+            pool = ws_rows
+        scored = best_name_matches(comp, pool)
+        rule = rule_evaluation(comp, scored, auto_threshold, review_threshold, close_delta)
+
+        if not use_llm_judge:
+            # Legacy deterministic path, retained for tests and comparison.
+            if not scored or rule['status'] == 'no_match':
+                ws_row = rule['row']
+                ws_id = int(ws_row['id']) if ws_row is not None else None
+                details = add_rule_details(match_details(comp, ws_row, 'equivalent'), rule)
+                insert_product_match(
+                    con, run_id, int(comp['id']), ws_id, 'name', float(rule['confidence']), 'no_match',
+                    f"Best name similarity {rule['confidence']:.3f} is below review threshold {review_threshold:.2f}; match_type=equivalent; {price_evidence(details)}",
+                    details,
+                )
+                summary['inserted'] += 1
+                summary['no_match'] += 1
+                summary['equivalent'] += 1
+                summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
+                continue
+            top_row = rule['row']
+            details = add_rule_details(match_details(comp, top_row, 'equivalent'), rule)
+            status = rule['status']
+            evidence = (
+                f"Name similarity {rule['confidence']:.3f}; second-best {rule['second_score']:.3f}; "
+                f"competitor='{comp['name']}' WS='{top_row['name']}'; match_type=equivalent"
+            )
+            if rule['close_second']:
+                evidence += '; close second candidate forced manual review'
+            if top_row['source'] == 'search' and top_row['price'] is None:
+                evidence += '; search result had no price, forced manual review'
+            if search_price_ambiguous(top_row):
+                evidence += '; search price was ambiguous, forced manual review'
+            evidence += '; ' + price_evidence(details)
+            insert_product_match(con, run_id, int(comp['id']), int(top_row['id']), 'name', float(rule['confidence']), status, evidence, details)
+            summary['inserted'] += 1
+            summary[status] += 1
+            summary['equivalent'] += 1
+            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
+            continue
+
+        max_judge_candidates = int(config.get('llm_judge', {}).get('max_candidates_per_product', 3))
+        judge_rows = [row for row, _score in scored[:max_judge_candidates]]
+        if not judge_rows:
+            insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WS candidates were available for the LLM judge')
+            summary['inserted'] += 1
+            summary['no_match'] += 1
+            summary['equivalent'] += 1
+            continue
+        if env is None or data_dir is None:
+            raise RuntimeError('LLM judge requires env and data_dir')
+        from .llm_judge import judge_candidates
+        judgment = judge_candidates(con, run_id, competitor_retailer_id, comp, judge_rows, env, config, data_dir)
+        result = judgment['result']
+        summary['llm_judged'] += 1
+        if result is None:
+            details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+            details.update({'llm_response_path': judgment.get('response_path')})
             insert_product_match(
-                con, run_id, int(comp['id']), ws_id, 'name', float(best[1]), 'no_match',
-                f"Best name similarity {best[1]:.3f} is below review threshold {review_threshold:.2f}; match_type=equivalent; {price_evidence(details)}",
+                con, run_id, int(comp['id']), None, 'name', 0.0, 'manual_review',
+                f"LLM judge failed after retry: {judgment.get('error')}; match_type=equivalent; {price_evidence(details)}",
+                details,
+            )
+            summary['inserted'] += 1
+            summary['manual_review'] += 1
+            summary['llm_errors'] += 1
+            summary['equivalent'] += 1
+            continue
+        llm_common = {
+            'llm_is_equivalent': 1 if result.is_equivalent else 0,
+            'llm_product_type': result.product_type,
+            'llm_key_differences_json': json.dumps(result.key_differences.model_dump(), ensure_ascii=False),
+            'llm_reason': result.reason,
+            'llm_response_path': judgment.get('response_path'),
+        }
+        if result.best_candidate_id is None:
+            details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+            details.update(llm_common)
+            insert_product_match(
+                con, run_id, int(comp['id']), None, 'name', 0.0, 'no_match',
+                f"LLM judge rejected all candidates as not the same kind of product: {result.reason}; match_type=equivalent; {price_evidence(details)}",
                 details,
             )
             summary['inserted'] += 1
             summary['no_match'] += 1
+            summary['llm_rejected'] += 1
             summary['equivalent'] += 1
-            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
             continue
-        top_row, top_score = scored[0]
-        second_score = scored[1][1] if len(scored) > 1 else 0.0
-        close_second = (top_score - second_score) <= close_delta
-        details = match_details(comp, top_row, 'equivalent')
-        no_search_price = top_row['source'] == 'search' and top_row['price'] is None
-        ambiguous_search_price = search_price_ambiguous(top_row)
-        if top_score >= auto_threshold and not close_second and not no_search_price and not ambiguous_search_price:
+        selected = rows_by_id.get(int(result.best_candidate_id))
+        if selected is None:
+            details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+            details.update(llm_common)
+            insert_product_match(
+                con, run_id, int(comp['id']), None, 'name', 0.0, 'manual_review',
+                'LLM selected a candidate outside the deduplicated pool; manual review required; match_type=equivalent',
+                details,
+            )
+            summary['inserted'] += 1
+            summary['manual_review'] += 1
+            summary['llm_errors'] += 1
+            summary['equivalent'] += 1
+            continue
+        confidence = float(result.confidence)
+        if confidence >= auto_threshold:
             status = 'auto_matched'
-        else:
+        elif confidence >= review_threshold:
             status = 'manual_review'
+        else:
+            status = 'no_match'
+        no_search_price = selected['source'] == 'search' and selected['price'] is None
+        ambiguous_search_price = search_price_ambiguous(selected)
+        if no_search_price or ambiguous_search_price:
+            if status == 'auto_matched':
+                status = 'manual_review'
+        details = add_rule_details(match_details(comp, selected, 'equivalent'), rule)
+        details.update(llm_common)
         evidence = (
-            f"Name similarity {top_score:.3f}; second-best {second_score:.3f}; "
-            f"competitor='{comp['name']}' WS='{top_row['name']}'; match_type=equivalent"
+            f"LLM equivalence confidence {confidence:.3f}; rule similarity {rule['confidence']:.3f} ({rule['status']}); "
+            f"type={result.product_type}; reason={result.reason}; match_type=equivalent"
         )
-        if close_second:
-            evidence += '; close second candidate forced manual review'
         if no_search_price:
             evidence += '; search result had no price, forced manual review'
         if ambiguous_search_price:
             evidence += '; search price was ambiguous, forced manual review'
         evidence += '; ' + price_evidence(details)
-        insert_product_match(con, run_id, int(comp['id']), int(top_row['id']), 'name', float(top_score), status, evidence, details)
+        insert_product_match(con, run_id, int(comp['id']), int(selected['id']), 'name', confidence, status, evidence, details)
         summary['inserted'] += 1
         summary[status] += 1
         summary['equivalent'] += 1

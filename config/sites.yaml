@@ -86,7 +86,15 @@ ws_candidates:
 tavily:
   max_products: 25
   max_queries_per_product: 2
-  max_candidates_per_product: 2
+  max_candidates_per_product: 3
   max_results: 5
   timeout_seconds: 30
   cache_enabled: true
+
+llm_judge:
+  enabled: true
+  include_manual_csv_in_pool: false
+  max_candidates_per_product: 3
+  max_tokens: 6000
+  reasoning_effort: medium
+  evidence_chars: 900

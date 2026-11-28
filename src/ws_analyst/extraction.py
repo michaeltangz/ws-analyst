@@ -271,7 +271,15 @@ def usage_and_price(response: Any, model: str) -> tuple[dict[str, int], float | 
     if details is not None:
         cache_read = int(getattr(details, 'cached_tokens', 0) or 0)
         cache_write = int(getattr(details, 'cache_write_tokens', 0) or 0)
+    reasoning = 0
+    completion_details = getattr(usage, 'completion_tokens_details', None)
+    if completion_details is not None:
+        reasoning = int(getattr(completion_details, 'reasoning_tokens', 0) or 0)
     extra = getattr(usage, 'model_extra', {}) or {}
+    if not reasoning and isinstance(extra, dict):
+        completion_extra = extra.get('completion_tokens_details') or {}
+        if isinstance(completion_extra, dict):
+            reasoning = int(completion_extra.get('reasoning_tokens') or 0)
     cost = getattr(usage, 'cost', None)
     if cost is None:
         cost = extra.get('cost') if isinstance(extra, dict) else None
@@ -281,7 +289,7 @@ def usage_and_price(response: Any, model: str) -> tuple[dict[str, int], float | 
             cost = float(calc_price(request_usage, model_ref=model, provider_id='openrouter').total_price)
         except Exception:
             cost = None
-    return {'input': input_tokens, 'output': output_tokens, 'cache_read': cache_read, 'cache_write': cache_write, 'requests': 1}, cost
+    return {'input': input_tokens, 'output': output_tokens, 'cache_read': cache_read, 'cache_write': cache_write, 'reasoning': reasoning, 'requests': 1}, cost
 
 
 def parse_model_json(text: str) -> dict[str, Any]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import json
 import re
 import sqlite3
 import time
@@ -159,6 +160,10 @@ def import_manual_ws_csv(
                     price = float((row.get('price') or '').replace('$', '').replace(',', '').strip())
                 except Exception:
                     price = None
+                link_metadata = {
+                    'competitor_product_id': (row.get('competitor_product_id') or row.get('officemax_product_id') or '').strip() or None,
+                    'competitor_name': (row.get('competitor_name') or row.get('officemax_name') or '').strip() or None,
+                }
                 item = {
                     'product_url': url,
                     'product_code': None,
@@ -173,6 +178,7 @@ def import_manual_ws_csv(
                     'availability': None,
                     'source': 'manual_csv',
                     'jsonld_json': None,
+                    'source_metadata_json': json.dumps(link_metadata, ensure_ascii=False),
                 }
                 product_id = upsert_product(con, retailer_id, item)
                 insert_price_observation(con, run_id, product_id, price, None)

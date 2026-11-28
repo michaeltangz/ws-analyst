@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from ws_analyst.config import BASE_DIR, DATA_DIR, DB_PATH, ensure_data_dirs, load_config, load_environment
 from ws_analyst.db import connect, create_run, finish_run, init_db, upsert_retailers
+from ws_analyst.evaluation import evaluate_ground_truth
 from ws_analyst.matching import run_matching
 from ws_analyst.search_ws import (
     build_search_queries,
@@ -30,6 +31,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--retailer', default='officemax')
     parser.add_argument('--max-products', type=int, default=None)
     parser.add_argument('--no-cache', action='store_true', help='Do not read cached Tavily responses; use for final fresh demo runs.')
+    parser.add_argument('--include-manual-in-pool', action='store_true', help='Production mode: allow hand-checked manual_csv rows in the candidate pool.')
+    parser.add_argument('--rule-only', action='store_true', help='Skip the LLM judge and use only the deterministic matcher.')
     return parser.parse_args()
 
 
@@ -69,7 +72,7 @@ def main() -> int:
     tavily_cfg = config.get('tavily', {})
     max_products = args.max_products or int(tavily_cfg.get('max_products', 25))
     max_queries = int(tavily_cfg.get('max_queries_per_product', 2))
-    max_candidates = int(tavily_cfg.get('max_candidates_per_product', 2))
+    max_candidates = int(tavily_cfg.get('max_candidates_per_product', 3))
     use_cache = bool(tavily_cfg.get('cache_enabled', True)) and not args.no_cache
 
     con = connect(DB_PATH)
@@ -101,6 +104,7 @@ def main() -> int:
         output['cached_sitemap_product_urls'] = len(sitemap_urls)
         run_dir = DATA_DIR / 'tavily' / f'run_{run_id}'
         query_log = []
+        candidate_map: dict[int, list[int]] = {}
         current_search_ids: set[int] = set()
         for comp in products:
             q1, q2 = build_search_queries(comp['name'], comp['brand'])
@@ -146,6 +150,7 @@ def main() -> int:
                         continue
                     stored_id = store_search_result(con, run_id, ws_retailer_id, comp, query, query_number, result, response.get("results") or [])
                     current_search_ids.add(int(stored_id))
+                    candidate_map.setdefault(int(comp['id']), []).append(int(stored_id))
                     stored_urls.add(url)
                     stored_count += 1
                     output['search_products_stored'] += 1
@@ -158,8 +163,19 @@ def main() -> int:
         output['query_log'] = query_log
         output['unique_search_products'] = len(current_search_ids)
         manual_ids = {int(row[0]) for row in con.execute("SELECT id FROM products WHERE retailer_id=? AND source='manual_csv'", (ws_retailer_id,))}
-        match_summary = run_matching(con, run_id, retailer_id, ws_retailer_id, config, {int(row["id"]) for row in products}, manual_ids | current_search_ids)
+        include_manual = bool(config.get('llm_judge', {}).get('include_manual_csv_in_pool', False)) or args.include_manual_in_pool
+        use_llm = bool(config.get('llm_judge', {}).get('enabled', False)) and not args.rule_only
+        match_pool_ids = current_search_ids | manual_ids if include_manual else set(current_search_ids)
+        match_summary = run_matching(
+            con, run_id, retailer_id, ws_retailer_id, config,
+            {int(row["id"]) for row in products}, match_pool_ids,
+            env=env, data_dir=DATA_DIR, use_llm_judge=use_llm,
+            candidate_map=candidate_map if use_llm else None,
+        )
+        output['llm_judge_enabled'] = use_llm
+        output['manual_csv_in_candidate_pool'] = include_manual
         output['matching'] = match_summary
+        output['ground_truth_evaluation'] = evaluate_ground_truth(con, run_id, retailer_id, ws_retailer_id)
         output['manual_search_price_comparison'] = compare_manual_search_prices(con, ws_retailer_id, current_search_ids)
         finish_run(con, run_id, status, '; '.join(notes)[:2000])
         print(json.dumps(output, indent=2, ensure_ascii=False))
