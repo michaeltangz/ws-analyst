@@ -271,7 +271,7 @@ def insert_no_source_match(con: sqlite3.Connection, run_id: int, comp: sqlite3.R
     details = match_details(comp, None, None)
     insert_product_match(
         con, run_id, int(comp['id']), None, 'name', 0.0, 'no_ws_source',
-        'No WS product source was available; automated WS fetching was blocked/unavailable and no manual/search rows matched.',
+        'No WSL product source was available; automated WSL fetching was blocked/unavailable and no manual/search rows matched.',
         details,
     )
 
@@ -436,7 +436,7 @@ def run_matching(
             status = rule['status']
             evidence = (
                 f"Name similarity {rule['confidence']:.3f}; second-best {rule['second_score']:.3f}; "
-                f"competitor='{comp['name']}' WS='{top_row['name']}'; match_type=equivalent"
+                f"competitor='{comp['name']}' WSL='{top_row['name']}'; match_type=equivalent"
             )
             if rule['close_second']:
                 evidence += '; close second candidate forced manual review'
@@ -455,7 +455,7 @@ def run_matching(
         max_judge_candidates = int(config.get('llm_judge', {}).get('max_candidates_per_product', 3))
         judge_rows = [row for row, _score in scored[:max_judge_candidates]]
         if not judge_rows:
-            insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WS candidates were available for the LLM judge')
+            insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WSL candidates were available for the LLM judge')
             summary['inserted'] += 1
             summary['no_match'] += 1
             summary['equivalent'] += 1

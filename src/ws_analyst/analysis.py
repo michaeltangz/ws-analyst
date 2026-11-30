@@ -95,11 +95,11 @@ def material_only_alternative(product_type: str | None, reason: str | None) -> b
 def manual_review_reason(evidence: str | None, confidence: float | None = None, llm_reason: str | None = None) -> str:
     text = evidence or ''
     if 'search result had no price' in text:
-        return 'Manual review because the search result had no usable WS price; this was not caused by the close-second rule.'
+        return 'Manual review because the search result had no usable WSL price; this was not caused by the close-second rule.'
     if 'close second candidate' in text:
         return 'Manual review because the deterministic rule matcher had a close second candidate.'
     if 'search price was ambiguous' in text:
-        return 'Manual review because the search-derived WS price was ambiguous.'
+        return 'Manual review because the search-derived WSL price was ambiguous.'
     reason_text = normalize_text(llm_reason)
     if confidence is not None and 0.60 <= confidence < 0.82:
         if any(term in reason_text for term in ('dispenser', 'holder', 'kit', 'mobile stand')):
@@ -350,7 +350,7 @@ def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
             'wording_basis': f'{name} are {rank}: {len(items)} of {len(pushes)} pushed OfficeMax items.{label_text}',
         })
     for index, item in enumerate(analysis.get('price_gaps', []), 1):
-        direction = "Warehouse Stationery's listed price is dearer than OfficeMax" if item.get('direction') == 'ws_dearer' else "Warehouse Stationery's listed price is cheaper than OfficeMax" if item.get('direction') == 'ws_cheaper' else "Warehouse Stationery's listed price and OfficeMax's price are equal"
+        direction = "WSL's listed price is dearer than OfficeMax" if item.get('direction') == 'ws_dearer' else "WSL's listed price is cheaper than OfficeMax" if item.get('direction') == 'ws_cheaper' else "WSL's listed price and OfficeMax's price are equal"
         facts.append({
             'id': f'PG{index}', 'type': 'price_gap', 'product': item.get('product'), 'direction': item.get('direction'),
             'wording_basis': f'{direction} for {item.get("product")} versus {item.get("ws_candidate")} on a {item.get("unit_label") or item.get("basis")} basis; this is an accepted match.',
@@ -469,23 +469,23 @@ def prose_texts(prose: BriefProse) -> list[CitedProseText]:
 
 
 _WS_CHEAPER_PATTERNS = [
-    r"\b(?:warehouse stationery|ws)\s+(?:undercuts?|beats)\s+officemax\b",
-    r"\b(?:warehouse stationery|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:cheaper|less expensive|lower)\b",
-    r"\b(?:warehouse stationery|ws)\s+(?:is|are)\s+(?:cheaper|less expensive)\b",
-    r"\b(?:warehouse stationery|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:lower|cheaper)\s+(?:listed\s+)?price",
-    r"\bofficemax(?:'s)?(?: accepted-match)? prices?\s+(?:sit|sits|are|is)\s+above\s+(?:warehouse stationery|ws)\b",
-    r"\bofficemax\s+(?:is|are)\s+(?:dearer|more expensive)\s+than\s+(?:warehouse stationery|ws)\b",
+    r"\b(?:warehouse stationery|wsl|ws)\s+(?:undercuts?|beats)\s+officemax\b",
+    r"\b(?:warehouse stationery|wsl|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:cheaper|less expensive|lower)\b",
+    r"\b(?:warehouse stationery|wsl|ws)\s+(?:is|are)\s+(?:cheaper|less expensive)\b",
+    r"\b(?:warehouse stationery|wsl|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:lower|cheaper)\s+(?:listed\s+)?price",
+    r"\bofficemax(?:'s)?(?: accepted-match)? prices?\s+(?:sit|sits|are|is)\s+above\s+(?:warehouse stationery|wsl|ws)\b",
+    r"\bofficemax\s+(?:is|are)\s+(?:dearer|more expensive)\s+than\s+(?:warehouse stationery|wsl|ws)\b",
 ]
 
 _WS_DEARER_PATTERNS = [
-    r"\bofficemax\s+(?:undercuts?|beats)\s+(?:warehouse stationery|ws)\b",
+    r"\bofficemax\s+(?:undercuts?|beats)\s+(?:warehouse stationery|wsl|ws)\b",
     r"\bofficemax(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:cheaper|less expensive|lower)\b",
-    r"\bofficemax\s+(?:is|are)\s+(?:cheaper|less expensive)\s+than\s+(?:warehouse stationery|ws)\b",
+    r"\bofficemax\s+(?:is|are)\s+(?:cheaper|less expensive)\s+than\s+(?:warehouse stationery|wsl|ws)\b",
     r"\bofficemax\s+(?:has|have|offers?)\s+(?:the\s+)?(?:lower|cheaper)\s+(?:listed\s+)?price",
-    r"\b(?:warehouse stationery|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:dearer|more expensive|higher)\b",
-    r"\b(?:warehouse stationery|ws)\s+(?:is|are)\s+(?:dearer|more expensive)\b",
-    r"\b(?:warehouse stationery|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:higher|dearer|more expensive)\s+(?:listed\s+)?price",
-    r"\b(?:warehouse stationery|ws)\s+price premium\b",
+    r"\b(?:warehouse stationery|wsl|ws)(?:'s)?(?: listed)? prices?\s+(?:is|are)\s+(?:dearer|more expensive|higher)\b",
+    r"\b(?:warehouse stationery|wsl|ws)\s+(?:is|are)\s+(?:dearer|more expensive)\b",
+    r"\b(?:warehouse stationery|wsl|ws)\s+(?:has|have|offers?)\s+(?:the\s+)?(?:higher|dearer|more expensive)\s+(?:listed\s+)?price",
+    r"\b(?:warehouse stationery|wsl|ws)\s+price premium\b",
 ]
 
 
@@ -622,21 +622,21 @@ def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
 
 
 def render_price_gap_section(analysis: dict[str, Any]) -> str:
-    lines = ['Accepted matches only. WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
+    lines = ['Accepted matches only. WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
     for category, groups in analysis.get('categories', {}).items():
         for unit, group in groups.items():
             lines.append(
-                f"- **{category}** — {unit}: {group['rows']} rows; WS cheaper {group['ws_cheaper']}, "
-                f"WS dearer {group['ws_dearer']}, equal {group['equal']}; signed mean Δ {signed_number(group.get('signed_mean_delta'))}; "
+                f"- **{category}** — {unit}: {group['rows']} rows; WSL cheaper {group['ws_cheaper']}, "
+                f"WSL dearer {group['ws_dearer']}, equal {group['equal']}; signed mean Δ {signed_number(group.get('signed_mean_delta'))}; "
                 f"mean Δ% {pct_value(group.get('mean_pct_delta'))}"
             )
     lines.extend(['', '**Line-level findings:**'])
     for item in analysis.get('price_gaps', []):
         ev = item.get('evidence', {})
-        direction = 'WS dearer' if item.get('direction') == 'ws_dearer' else 'WS cheaper' if item.get('direction') == 'ws_cheaper' else 'equal'
+        direction = 'WSL dearer' if item.get('direction') == 'ws_dearer' else 'WSL cheaper' if item.get('direction') == 'ws_cheaper' else 'equal'
         lines.append(
             f"- **{direction}** — {md_link(item['product'], ev.get('competitor_url'))} vs "
-            f"{md_link(item.get('ws_candidate') or 'WS candidate', ev.get('ws_url'))}: "
+            f"{md_link(item.get('ws_candidate') or 'WSL candidate', ev.get('ws_url'))}: "
             f"{item['unit_label']} Δ **{signed_number(item.get('delta'))}**, Δ% **{pct_value(item.get('pct_delta'))}**."
         )
     return '\n'.join(lines)
@@ -666,7 +666,7 @@ def render_needs_checking(items: list[dict[str, Any]]) -> str:
         confidence = item.get('confidence')
         confidence_text = 'n/a' if confidence is None else f'{confidence:.2f}'
         lines.append(
-            f"- {md_link(item['product'], ev.get('competitor_url'))} vs {md_link(item.get('candidate') or 'WS candidate', ev.get('ws_url'))} "
+            f"- {md_link(item['product'], ev.get('competitor_url'))} vs {md_link(item.get('candidate') or 'WSL candidate', ev.get('ws_url'))} "
             f"— confidence {confidence_text}. {item.get('manual_review_reason')} "
             f"LLM reason: {item.get('llm_reason') or 'n/a'} Second candidates: {second_text}."
         )
@@ -729,8 +729,8 @@ These rows are manual_review and are not accepted findings.
 - Pushed items: {len(pushes)}; verified percentage discounts: {verified_discount_count}.
 - Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}.
 - Trend metrics: {analysis.get('trend_metrics')}. Hit score: {analysis.get('hit_score')}.
-- WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.
-- Screenshots: unavailable — search evidence for WS matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_5/officemax/` for pushed items.
+- WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.
+- Screenshots: unavailable — search evidence for WSL matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_5/officemax/` for pushed items.
 - LLM judge artifacts: {', '.join(f'`{x}`' for x in evidence_llm_paths) if evidence_llm_paths else 'n/a'}.
 '''
 
@@ -749,7 +749,7 @@ def writer_prose_prompt(analysis: dict[str, Any], facts: list[dict[str, Any]], r
         'material_alternative_facts': [f for f in facts if f.get('type') == 'material_alt'],
         'needs_checking_facts': [f for f in facts if f.get('type') == 'needs_checking'],
     }
-    return f"""Write concise prose for a weekly competitive brief for Warehouse Stationery using ONLY the citable facts below. We are Warehouse Stationery; competitor is OfficeMax.
+    return f"""Write concise prose for a weekly competitive brief for Warehouse Stationery using ONLY the citable facts below. We are Warehouse Stationery (WSL); competitor is OfficeMax. Use WSL, not WS, when abbreviating Warehouse Stationery.
 
 Return only JSON exactly like:
 {{"summary_sentences":[{{"text":"sentence 1","fact_ids":["PC1"]}}],"recommendations":[{{"text":"recommendation 1","fact_ids":["PG1"]}},{{"text":"recommendation 2","fact_ids":["CG1"]}},{{"text":"recommendation 3","fact_ids":["PO1"]}}]}}
@@ -791,7 +791,7 @@ def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
         'run_id': analysis.get('run_id'),
         'week_of_label': analysis.get('week_of_label'),
         'evidence_policy': [
-            'WS prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.',
+            'WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.',
             'Tax-inclusive versus tax-exclusive representations are not discounts.',
             'Promotional ribbons establish pushed items, but percentage discounts require explicit was/now evidence.',
             'Trend metrics are unavailable because independent weekly history is insufficient.',
@@ -1037,7 +1037,7 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
     if analysis.get('different_material_alternatives') and 'different-material alternative' not in text.lower():
         errors.append('different-material alternatives label missing')
     for row in analysis.get('needs_checking', []):
-        if 'no usable WS price' in row.get('manual_review_reason', '') and not re.search(r'not (caused by the close-second rule|because of (the )?close-second)', text, re.I):
+        if 'no usable WSL price' in row.get('manual_review_reason', '') and not re.search(r'not (caused by the close-second rule|because of (the )?close-second)', text, re.I):
             errors.append('porcelain/no-price manual-review explanation missing')
             break
     return errors

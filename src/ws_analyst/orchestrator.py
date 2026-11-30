@@ -264,12 +264,12 @@ def format_run_notification(con, run_id: int, result: WeeklyRunResult) -> str:
     if result.status in {'completed', 'degraded'}:
         state = 'completed' if result.status == 'completed' else 'completed UNREVIEWED (reviewer error)'
         return (
-            f"WS weekly brief {state}. Run {run_id}: accepted {counts.get('auto_matched', 0)}, "
+            f"WSL weekly brief {state}. Run {run_id}: accepted {counts.get('auto_matched', 0)}, "
             f"needs checking {counts.get('manual_review', 0)}, confirmed gaps {gap_counts.get('confirmed_assortment_gap', 0)}. "
             f"Brief: {result.brief_artifact_ref or 'unavailable'}. Cost: ${float(cost):.6f}"
         )
     return (
-        f"WS weekly brief failed. Run {run_id}: failed step {result.failed_step or 'unknown'}; "
+        f"WSL weekly brief failed. Run {run_id}: failed step {result.failed_step or 'unknown'}; "
         f"failure class {result.failure_class or 'unknown'}."
     )
 

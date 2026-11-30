@@ -111,6 +111,27 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(any('PG1' in error and 'ws_dearer' in error for error in errors), errors)
         self.assertTrue(any('undercuts officeMax'.lower() in error.lower() or 'undercuts officemax' in error.lower() for error in errors), errors)
 
+    def test_price_direction_check_recognises_wsl_abbreviation(self):
+        prose, errors = validate_writer_prose_payload(
+            self.prose_payload_with_summary('WSL undercuts OfficeMax on accepted foldback clip and packaging tape comparisons.'),
+            self.price_gap_facts_fixture(),
+        )
+        self.assertIsNone(prose)
+        self.assertTrue(any('PG1' in error for error in errors), errors)
+
+    def test_price_gap_section_uses_wsl_not_ws_abbreviation(self):
+        from ws_analyst.analysis import render_price_gap_section
+        text = render_price_gap_section({
+            'categories': {'foldback clips': {'$/clip': {'rows': 1, 'ws_cheaper': 0, 'ws_dearer': 1, 'equal': 0, 'signed_mean_delta': 1, 'mean_pct_delta': 2}}},
+            'price_gaps': [{
+                'product': 'clip', 'ws_candidate': 'candidate', 'direction': 'ws_dearer',
+                'unit_label': '$/clip', 'delta': 1, 'pct_delta': 2, 'evidence': {},
+            }],
+        })
+        self.assertIn('WSL prices', text)
+        self.assertIn('WSL dearer', text)
+        self.assertNotRegex(text, r'\bWS (?:prices|dearer|cheaper|candidate)\b')
+
     def test_price_direction_check_accepts_matching_direction_and_negation(self):
         facts = self.price_gap_facts_fixture()
         prose, errors = validate_writer_prose_payload(
