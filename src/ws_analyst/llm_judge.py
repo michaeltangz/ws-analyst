@@ -86,6 +86,7 @@ Critical rules:
 - Any Warehouse Stationery brand is acceptable, including house brands and third-party brands.
 - Do not require the brands to match for equivalent products.
 - Consider product type first, then key dimensions/size, material, format, colour where relevant, and pack quantity.
+- For wall-mounted whiteboards, reversed dimension order such as 600 x 900mm versus 900 x 600mm is the same physical size unless the product explicitly requires a portrait or landscape orientation.
 - Pack-size differences do not automatically prevent equivalence; note them in key_differences.pack.
 - Accessory and format differences matter for price comparison. If the candidate bundles a meaningful extra item or component (for example a dispenser, holder, kit, or mobile stand), treat it as not equivalent and return best_candidate_id=null, even if the underlying product is otherwise similar. Ordinary included components do not count as meaningful extras.
 - If the candidate is a different core format or configuration (for example mobile versus wall-mounted, holder versus refill, kit versus single replacement item, or materially different construction), return best_candidate_id=null instead of selecting it.
