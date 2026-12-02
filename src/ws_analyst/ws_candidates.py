@@ -14,10 +14,12 @@ from typing import Any
 
 from .db import insert_price_observation, upsert_product
 from .enrichment import normalize_gtin13
+from .matching import dimension_keys, dimension_pair_similarity, format_incompatibility, material_features
+from .product_types import core_product_type, same_core_product_type
 
 GENERIC_TOKENS = {
     'the', 'and', 'with', 'for', 'pack', 'each', 'box', 'black', 'white', 'clear', 'colour', 'color',
-    'warehouse', 'stationery', 'officemax', 'new', 'zealand', 'nz', 'a4', 'a3', 'of', 'size',
+    'warehouse', 'stationery', 'officemax', 'new', 'zealand', 'nz', 'of', 'size',
 }
 
 
@@ -132,6 +134,56 @@ def select_ws_candidates(product_name: str, sitemap_urls: list[str], limit: int)
     scored = [(url, score) for url, score in scored if score >= 0.25]
     scored.sort(key=lambda item: item[1], reverse=True)
     return scored[:limit]
+
+
+def slug_title(url: str) -> str:
+    path = urllib.parse.urlsplit(url).path.strip('/')
+    parts = path.split('/') if path else []
+    slug_part = parts[-1] if parts else ''
+    if len(parts) >= 2 and re.fullmatch(r'W\d+(?:\.html?)?', parts[-1], re.I):
+        slug_part = parts[-2]
+    slug = re.sub(r'\.html?$', '', slug_part)
+    return re.sub(r'\s+', ' ', slug.replace('-', ' ')).strip()
+
+
+def select_ws_candidates_for_queries(
+    product_name: str,
+    query_variants: list[str],
+    sitemap_urls: list[str],
+    limit: int = 8,
+) -> list[tuple[str, float]]:
+    """Rank cached sitemap URLs using specific-to-broad query variants.
+
+    This is catalogue retrieval only: no URL is fetched. Same-core products receive
+    a bonus so broad token overlap cannot push unrelated products into the judge pool.
+    """
+    core = core_product_type(product_name)
+    product_dimensions = dimension_keys(product_name)
+    scored_rows: list[tuple[str, float]] = []
+    for url in sitemap_urls:
+        base = max((candidate_score(query, url) for query in query_variants), default=0.0)
+        title = slug_title(url)
+        score = base
+        if core:
+            score += 0.25 if same_core_product_type(product_name, title) else -0.20
+        candidate_dimensions = dimension_keys(title)
+        if product_dimensions and candidate_dimensions:
+            if product_dimensions & candidate_dimensions:
+                score += 0.25
+            else:
+                score += (0.30 * dimension_pair_similarity(product_name, title)) - 0.15
+        elif product_dimensions and not candidate_dimensions:
+            score -= 0.05
+        product_materials = material_features(product_name)
+        candidate_materials = material_features(title)
+        if product_materials and candidate_materials:
+            score += 0.20 if product_materials & candidate_materials else -0.20
+        if format_incompatibility(product_name, title):
+            score -= 0.20
+        if score >= 0.25:
+            scored_rows.append((url, round(score, 4)))
+    scored_rows.sort(key=lambda item: item[1], reverse=True)
+    return scored_rows[:limit]
 
 
 def import_manual_ws_csv(

@@ -10,7 +10,7 @@ CORE_PRODUCT_TYPES: dict[str, tuple[str, ...]] = {
     'memo cube': ('memo cube', 'note cube', 'cube refill', 'memo block'),
     'paper cup': ('paper cup', 'hot cup', 'disposable cup'),
     'whiteboard': ('whiteboard', 'white board'),
-    'coloured card': ('coloured card', 'colored card', 'cardstock', 'card paper', 'cardboard'),
+    'coloured card': ('coloured card', 'colored card', 'cardstock', 'card paper', 'card'),
     'packaging tape': ('packaging tape', 'packing tape'),
     'shorthand notebook': ('shorthand notebook', 'notebook'),
     'year planner': ('year planner', 'planner'),
@@ -21,12 +21,18 @@ def norm_product_text(value: str | None) -> str:
     return re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9]+', ' ', (value or '').lower())).strip()
 
 
+def contains_product_term(text: str, term: str) -> bool:
+    parts = [re.escape(part) for part in term.split()]
+    pattern = r'(?<![a-z0-9])' + r'\s+'.join(parts) + r's?(?![a-z0-9])'
+    return bool(re.search(pattern, text))
+
+
 def core_product_type(name: str | None) -> str | None:
     text = norm_product_text(name)
     if not text:
         return None
     for canonical, aliases in CORE_PRODUCT_TYPES.items():
-        if canonical in text or any(alias in text for alias in aliases):
+        if contains_product_term(text, canonical) or any(contains_product_term(text, alias) for alias in aliases):
             return canonical
     return None
 
@@ -36,7 +42,7 @@ def same_core_product_type(competitor_name: str | None, candidate_name: str | No
     if not core:
         return False
     text = norm_product_text(candidate_name)
-    return core in text or any(alias in text for alias in CORE_PRODUCT_TYPES[core])
+    return contains_product_term(text, core) or any(contains_product_term(text, alias) for alias in CORE_PRODUCT_TYPES[core])
 
 
 def reorder_core_product_tokens(name: str, tokens: list[str]) -> list[str]:

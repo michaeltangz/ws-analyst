@@ -50,6 +50,15 @@ class LlmJudgeTests(unittest.TestCase):
                 'confidence': 0.9,
                 'reason': 'unknown',
             }, {1})
+        with self.assertRaises(ValueError):
+            validate_judge_result({
+                'best_candidate_id': None,
+                'is_equivalent': False,
+                'product_type': 'whiteboard',
+                'key_differences': {},
+                'confidence': 0.9,
+                'reason': 'Candidate 40 is glass and not acrylic.',
+            }, {40})
         normalized = validate_judge_result({
             'best_candidate_id': 1,
             'is_equivalent': True,
@@ -97,7 +106,7 @@ class LlmJudgeTests(unittest.TestCase):
             })
             right_id = upsert_product(con, ids['warehousestationery'], {
                 'product_url': 'https://ws.example/tape', 'name': 'WS Packaging Tape Tan 48mm X 100m',
-                'brand': 'WS', 'price': 6.49, 'source': 'search'
+                'brand': 'WS', 'price': 6.49, 'source': 'search', 'source_date': utc_now()
             })
             manual_id = upsert_product(con, ids['warehousestationery'], {
                 'product_url': 'https://ws.example/tape', 'name': 'WS Packaging Tape Tan 48mm X 100m',
@@ -108,7 +117,7 @@ class LlmJudgeTests(unittest.TestCase):
                 'best_candidate_id': right_id,
                 'is_equivalent': True,
                 'product_type': 'tape',
-                'key_differences': {'size': 'same', 'material': None, 'pack': 'same', 'other': 'Candidate includes a dispenser; both are tan'},
+                'key_differences': {'size': 'same', 'material': None, 'pack': 'same', 'other': 'Both are tan'},
                 'confidence': 0.9,
                 'reason': 'Same kind of packaging tape with matching dimensions.',
             }
@@ -127,10 +136,9 @@ class LlmJudgeTests(unittest.TestCase):
             row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
             self.assertEqual(summary['llm_judged'], 1)
             self.assertEqual(row['ws_product_id'], right_id)
-            self.assertEqual(row['status'], 'manual_review')
-            self.assertEqual(row['confidence'], 0.79)
-            self.assertEqual(row['llm_guardrail_applied'], 1)
-            self.assertIn('dispenser', row['llm_guardrail_reason'])
+            self.assertEqual(row['status'], 'auto_matched')
+            self.assertEqual(row['confidence'], 0.9)
+            self.assertIsNone(row['llm_guardrail_applied'])
             self.assertAlmostEqual(row['shelf_price_pct_delta'], 15.48, places=2)
             self.assertEqual(row['llm_is_equivalent'], 1)
             self.assertEqual(row['llm_product_type'], 'tape')
@@ -143,6 +151,94 @@ class LlmJudgeTests(unittest.TestCase):
             self.assertEqual(evaluation['linked_rows'], 1)
             self.assertEqual(evaluation['llm']['correct'], 1)
             self.assertEqual(manual_id, manual_id)
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_candidate_map_unions_high_similarity_historical_fallback(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape', 'name': 'OfficeMax Packaging Tape 48mm x 100m Tan',
+                'brand': 'OFFICEMAX', 'price': 5.62, 'source': 'jsonld'
+            })
+            unrelated_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/cups', 'name': 'WS Hot Cups Double Wall 400ml',
+                'brand': 'WS', 'price': 9.99, 'source': 'search', 'source_date': utc_now()
+            })
+            historical_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/tape', 'name': 'WS Packaging Tape Tan 48mm X 100m',
+                'brand': 'WS', 'price': 6.49, 'source': 'search', 'source_date': utc_now()
+            })
+            payload = {
+                'best_candidate_id': historical_id,
+                'is_equivalent': True,
+                'product_type': 'packaging tape',
+                'key_differences': {'size': 'same', 'material': None, 'pack': None, 'other': None},
+                'confidence': 0.91,
+                'reason': 'Same packaging tape type and dimensions.',
+            }
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3, 'max_tokens': 6000, 'reasoning_effort': 'medium', 'evidence_chars': 900},
+            }
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'model'}
+            run_id = create_run(con, notes='test')
+            with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_structured_agent(payload)):
+                run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    ws_product_ids={unrelated_id, historical_id}, env=env, data_dir=Path(tmp.name).parent,
+                    use_llm_judge=True, candidate_map={comp_id: [unrelated_id]},
+                )
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(row['ws_product_id'], historical_id)
+            self.assertEqual(row['status'], 'auto_matched')
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_format_guard_rejects_dispenser_without_llm_call(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape-clear', 'name': 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear',
+                'brand': 'OFFICEMAX', 'price': 5.62, 'source': 'jsonld'
+            })
+            dispenser_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/tape-dispenser', 'name': 'WS Packaging Tape On Dispenser Clear 48mm X 100m',
+                'brand': 'WS', 'price': 7.99, 'source': 'search'
+            })
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3, 'standard_included_features': ['tape core']},
+            }
+            run_id = create_run(con, notes='test')
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'model'}
+            with patch('ws_analyst.llm_judge.run_structured_agent') as agent:
+                summary = run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    ws_product_ids={dispenser_id}, env=env, data_dir=Path(tmp.name).parent,
+                    use_llm_judge=True, candidate_map={comp_id: [dispenser_id]},
+                )
+            agent.assert_not_called()
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(row['status'], 'no_match')
+            self.assertIsNone(row['ws_product_id'])
+            self.assertIn('Deterministic format guard rejected all candidates', row['evidence'])
+            self.assertIn('dispenser', row['evidence'])
+            self.assertEqual(summary['format_rejected'], 1)
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)
@@ -189,6 +285,51 @@ class LlmJudgeTests(unittest.TestCase):
             self.assertEqual(row['confidence'], 0.0)
             self.assertEqual(row['llm_is_equivalent'], 0)
             self.assertIn('memo cube', row['evidence'])
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_selected_sitemap_candidate_without_price_is_manual_review(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape-clear', 'name': 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear',
+                'brand': 'OFFICEMAX', 'price': 5.62, 'source': 'jsonld'
+            })
+            ws_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/tape-clear', 'name': 'WS Packaging Tape Clear 48mm X 100m',
+                'brand': 'WS', 'price': None, 'source': 'search', 'source_date': utc_now()
+            })
+            payload = {
+                'best_candidate_id': ws_id,
+                'is_equivalent': True,
+                'product_type': 'packaging tape',
+                'key_differences': {'size': 'same', 'material': None, 'pack': None, 'other': None},
+                'confidence': 0.95,
+                'reason': 'Same clear packaging tape dimensions.',
+            }
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'model'}
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3},
+            }
+            run_id = create_run(con, notes='test')
+            with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_structured_agent(payload)):
+                run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    env=env, data_dir=Path(tmp.name).parent, use_llm_judge=True,
+                    candidate_map={comp_id: [ws_id]},
+                )
+            row = con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone()
+            self.assertEqual(row['status'], 'manual_review')
+            self.assertEqual(row['ws_product_id'], ws_id)
+            self.assertIn('search result had no price, forced manual review', row['evidence'])
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)

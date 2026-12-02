@@ -87,13 +87,14 @@ Critical rules:
 - Do not require the brands to match for equivalent products.
 - Consider product type first, then key dimensions/size, material, format, colour where relevant, and pack quantity.
 - Pack-size differences do not automatically prevent equivalence; note them in key_differences.pack.
-- Accessory and format differences matter for price comparison. If the candidate bundles a meaningful extra item or component (for example a dispenser, holder, kit, or mobile stand) but the underlying product is otherwise the same, you may select it, but confidence must be no higher than 0.79 and the inclusion must be stated in key_differences.
+- Accessory and format differences matter for price comparison. If the candidate bundles a meaningful extra item or component (for example a dispenser, holder, kit, or mobile stand), treat it as not equivalent and return best_candidate_id=null, even if the underlying product is otherwise similar. Ordinary included components do not count as meaningful extras.
 - If the candidate is a different core format or configuration (for example mobile versus wall-mounted, holder versus refill, kit versus single replacement item, or materially different construction), return best_candidate_id=null instead of selecting it.
 - If no candidate is the same kind of product, return best_candidate_id=null and is_equivalent=false.
 - Never choose the "least wrong" candidate.
 - confidence is the equivalence confidence when a candidate is selected. If returning null, confidence is your confidence in the rejection.
 - Include every schema field in every response; use null inside key_differences when a difference is unknown.
 - Keep reason short and specific.
+- candidate_id values are internal identifiers for best_candidate_id only. Never mention numeric candidate identifiers in reason or key_differences; refer to products by short descriptive names instead.
 {retry}
 
 OFFICEMAX PRODUCT:
@@ -104,6 +105,22 @@ WAREHOUSE STATIONERY CANDIDATES:
 '''
 
 
+INTERNAL_CANDIDATE_REFERENCE_RE = re.compile(r'\bcandidate(?:[_\s]+id)?\s*#?\s*\d+\b', re.I)
+
+
+def contains_internal_candidate_reference(result: JudgeResult) -> bool:
+    text = ' '.join(
+        value for value in [
+            result.reason,
+            result.key_differences.size,
+            result.key_differences.material,
+            result.key_differences.pack,
+            result.key_differences.other,
+        ] if value
+    )
+    return bool(INTERNAL_CANDIDATE_REFERENCE_RE.search(text))
+
+
 def validate_judge_result(data: dict[str, Any], candidate_ids: set[int]) -> JudgeResult:
     result = JudgeResult.model_validate(data)
     if result.best_candidate_id is None and result.is_equivalent:
@@ -112,7 +129,10 @@ def validate_judge_result(data: dict[str, Any], candidate_ids: set[int]) -> Judg
         raise ValueError('selected candidate requires is_equivalent=true')
     if result.best_candidate_id is not None and result.best_candidate_id not in candidate_ids:
         raise ValueError('best_candidate_id is not one of the supplied candidate ids')
-    return ensure_accessory_difference_recorded(result)
+    result = ensure_accessory_difference_recorded(result)
+    if contains_internal_candidate_reference(result):
+        raise ValueError('reason/key_differences must not mention internal numeric candidate identifiers')
+    return result
 
 
 ACCESSORY_WORDS = r'(?:mobile\s+stand|pen\s+shelf|penshelf|pen\s+tray|dispenser|holder|kit|stand|tray)'

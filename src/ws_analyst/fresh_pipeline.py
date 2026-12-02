@@ -12,6 +12,7 @@ from .enrichment import upsert_jsonld_product
 from .extraction import extract_page_promotions
 from .matching import run_matching
 from .search_ws import (
+    build_product_query_variants,
     build_search_queries,
     compare_manual_search_prices,
     extract_sitemap_price_mentions,
@@ -20,9 +21,10 @@ from .search_ws import (
     parse_snippet_price,
     product_results,
     store_search_result,
+    store_sitemap_candidate,
     tavily_search,
 )
-from .ws_candidates import import_manual_ws_csv
+from .ws_candidates import import_manual_ws_csv, select_ws_candidates_for_queries
 
 
 def successful_visit_rows(con, run_id: int, retailer_id: int):
@@ -159,6 +161,7 @@ def search_and_match(
         'credits_reported': 0.0,
         'credits_estimated': 0.0,
         'search_products_stored': 0,
+        'sitemap_candidates_considered': 0,
         'errors': [],
     }
     manual = import_manual_ws_csv(con, run_id, ws_retailer_id, BASE_DIR / str(config['ws_candidates']['manual_csv_path']))
@@ -178,7 +181,18 @@ def search_and_match(
     run_dir = DATA_DIR / 'tavily' / f'run_{run_id}'
     query_log = []
     current_search_ids: set[int] = set()
+    candidate_map: dict[int, list[int]] = {}
     for comp in products:
+        query_variants = build_product_query_variants(comp['name'], comp['brand'])
+        sitemap_candidates = select_ws_candidates_for_queries(comp['name'], query_variants, sitemap_urls, limit=8)
+        per_product_ids: list[int] = []
+        for rank, (url, relevance) in enumerate(sitemap_candidates, start=1):
+            stored_id = store_sitemap_candidate(
+                con, run_id, ws_retailer_id, comp, url, query_variants[0], rank, relevance,
+            )
+            per_product_ids.append(int(stored_id))
+            current_search_ids.add(int(stored_id))
+        output['sitemap_candidates_considered'] += len(sitemap_candidates)
         q1, q2 = build_search_queries(comp['name'], comp['brand'])
         queries = [q1]
         if q2 != q1 and max_queries > 1:
@@ -217,11 +231,13 @@ def search_and_match(
                     continue
                 stored_id = store_search_result(con, run_id, ws_retailer_id, comp, query, query_number, result, response.get('results') or [])
                 current_search_ids.add(int(stored_id))
+                per_product_ids.append(int(stored_id))
                 stored_urls.add(url)
                 stored_count += 1
                 output['search_products_stored'] += 1
             if (results or mention_results) and (has_usable_price(results, response.get('results') or []) or mention_results):
                 break
+        candidate_map[int(comp['id'])] = list(dict.fromkeys(per_product_ids))
     output['query_log'] = query_log
     output['unique_search_products'] = len(current_search_ids)
     manual_ids = {int(row[0]) for row in con.execute("SELECT id FROM products WHERE retailer_id=? AND source='manual_csv'", (ws_retailer_id,))}
@@ -233,12 +249,13 @@ def search_and_match(
     match_summary = run_matching(
         con, run_id, retailer_id, ws_retailer_id, config,
         {int(row['id']) for row in products}, match_pool_ids,
-        env=env, data_dir=DATA_DIR, use_llm_judge=True, candidate_map=None,
+        env=env, data_dir=DATA_DIR, use_llm_judge=True, candidate_map=candidate_map,
     )
     output['match_pool'] = {
         'historical_search_products': len(historical_search_ids),
         'manual_products_included': len(manual_ids) if include_manual else 0,
         'total_pool': len(match_pool_ids),
+        'per_product_candidate_counts': {str(k): len(v) for k, v in candidate_map.items()},
     }
     output['matching'] = match_summary
     output['manual_search_price_comparison'] = compare_manual_search_prices(con, ws_retailer_id, current_search_ids)

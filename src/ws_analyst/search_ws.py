@@ -95,6 +95,24 @@ def build_search_queries(name: str, brand: str | None) -> tuple[str, str]:
     return query1[:180], query2[:180]
 
 
+def build_product_query_variants(name: str, brand: str | None) -> list[str]:
+    """Return specific-to-broad query variants for candidate retrieval."""
+    q1, q2 = build_search_queries(name, brand)
+    variants = [q1]
+    if q2 != q1:
+        variants.append(q2)
+    core = core_product_type(name)
+    if core and core not in variants:
+        variants.append(core)
+    return list(dict.fromkeys(variants))[:3]
+
+
+def canonical_product_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    return url.split('?', 1)[0].rstrip('/').lower()
+
+
 def canonical_params(query: str) -> dict[str, Any]:
     return {
         'query': query,
@@ -325,6 +343,132 @@ def store_search_result(
     product_id = upsert_product(con, ws_retailer_id, item)
     if price_info['price'] is not None:
         insert_price_observation(con, run_id, product_id, price_info['price'], None)
+    return product_id
+
+
+def price_hydration_for_url(con: sqlite3.Connection, ws_retailer_id: int, url: str) -> dict[str, Any]:
+    """Find existing same-URL price evidence without fetching the WS site."""
+    target = canonical_product_url(url)
+    rows = list(con.execute(
+        "SELECT * FROM products WHERE retailer_id=? AND product_url IS NOT NULL AND price IS NOT NULL",
+        (ws_retailer_id,),
+    ))
+    donors = [row for row in rows if canonical_product_url(row['product_url']) == target]
+    for source in ('manual_csv', 'jsonld', 'search'):
+        source_rows = [row for row in donors if row['source'] == source]
+        if not source_rows:
+            continue
+        donor = sorted(source_rows, key=lambda row: row['source_date'] or '', reverse=True)[0]
+        confidence = 0.65
+        try:
+            confidence = float(json.loads(donor['source_metadata_json'] or '{}').get('price_confidence') or confidence)
+        except Exception:
+            pass
+        return {
+            'price': donor['price'],
+            'currency': donor['currency'] or 'NZD',
+            'price_confidence': confidence,
+            'price_text': f"Hydrated from existing {source} row {int(donor['id'])}",
+            'source_date': donor['source_date'],
+            'donor_product_id': int(donor['id']),
+            'donor_source': source,
+        }
+    return {
+        'price': None,
+        'currency': None,
+        'price_confidence': 0.0,
+        'price_text': None,
+        'source_date': None,
+        'donor_product_id': None,
+        'donor_source': None,
+    }
+
+
+def search_row_for_canonical_url(con: sqlite3.Connection, ws_retailer_id: int, url: str) -> sqlite3.Row | None:
+    target = canonical_product_url(url)
+    rows = list(con.execute(
+        "SELECT * FROM products WHERE retailer_id=? AND source='search' AND product_url IS NOT NULL",
+        (ws_retailer_id,),
+    ))
+    for row in rows:
+        if canonical_product_url(row['product_url']) == target:
+            return row
+    return None
+
+
+def store_sitemap_candidate(
+    con: sqlite3.Connection,
+    run_id: int,
+    ws_retailer_id: int,
+    competitor: sqlite3.Row,
+    url: str,
+    query_variant: str,
+    result_rank: int,
+    relevance: float,
+) -> int:
+    """Store a cached-sitemap catalogue candidate, preserving existing price evidence.
+
+    This performs no network access. Missing prices intentionally remain missing; a
+    same-URL manual/JSON-LD/historical row may hydrate them when available.
+    """
+    canonical_url = canonical_product_url(url)
+    existing = search_row_for_canonical_url(con, ws_retailer_id, canonical_url or url)
+    hydration = price_hydration_for_url(con, ws_retailer_id, canonical_url or url)
+    if existing is not None:
+        if existing['price'] is None and hydration['price'] is not None:
+            try:
+                metadata = json.loads(existing['source_metadata_json'] or '{}')
+            except Exception:
+                metadata = {}
+            metadata.update({
+                'retrieval_source': 'ws_sitemap',
+                'query_variant': query_variant,
+                'result_rank': result_rank,
+                'sitemap_relevance': relevance,
+                'price_confidence': hydration['price_confidence'],
+                'hydrated_from_product_id': hydration['donor_product_id'],
+                'hydrated_from_source': hydration['donor_source'],
+            })
+            con.execute(
+                'UPDATE products SET price=?, currency=?, source_date=?, source_metadata_json=?, last_seen_at=? WHERE id=?',
+                (
+                    hydration['price'], hydration['currency'], hydration['source_date'] or utc_now(),
+                    json.dumps(metadata, ensure_ascii=False), utc_now(), int(existing['id']),
+                ),
+            )
+            con.commit()
+            insert_price_observation(con, run_id, int(existing['id']), hydration['price'], None)
+        return int(existing['id'])
+
+    title = ws_slug_title(canonical_url or url)
+    metadata = {
+        'retrieval_source': 'ws_sitemap',
+        'query_variant': query_variant,
+        'result_rank': result_rank,
+        'sitemap_relevance': relevance,
+        'price_confidence': hydration['price_confidence'],
+        'price_ambiguous': False,
+        'hydrated_from_product_id': hydration['donor_product_id'],
+        'hydrated_from_source': hydration['donor_source'],
+        'competitor_product_id': int(competitor['id']),
+    }
+    price_note = hydration['price_text'] or 'No existing price evidence; price intentionally left blank.'
+    item = {
+        'product_url': canonical_url or url,
+        'name': title,
+        'brand': 'WS' if title.lower().startswith('ws ') else None,
+        'price': hydration['price'],
+        'currency': hydration['currency'],
+        'availability': None,
+        'source': 'search',
+        'evidence_text': f'WS sitemap catalogue candidate. {price_note}',
+        'source_date': hydration['source_date'] or utc_now(),
+        'source_metadata_json': json.dumps(metadata, ensure_ascii=False),
+        'brand_segment': brand_segment('WS' if title.lower().startswith('ws ') else None, title),
+    }
+    product_id = upsert_product(con, ws_retailer_id, item)
+    if hydration['price'] is not None:
+        insert_price_observation(con, run_id, product_id, hydration['price'], None)
     return product_id
 
 

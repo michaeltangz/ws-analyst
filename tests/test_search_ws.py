@@ -10,13 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ws_analyst.db import connect, create_run, init_db, insert_price_observation, upsert_product, upsert_retailers
 from ws_analyst.matching import parse_quantity, run_matching, unit_price
 from ws_analyst.search_ws import (
+    build_product_query_variants,
     build_search_queries,
     compare_manual_search_prices,
     is_ws_product_url,
     parse_snippet_price,
     store_search_result,
+    store_sitemap_candidate,
     extract_sitemap_price_mentions,
 )
+from ws_analyst.ws_candidates import select_ws_candidates_for_queries
 
 
 class SearchWsTests(unittest.TestCase):
@@ -62,6 +65,62 @@ class SearchWsTests(unittest.TestCase):
         price, unit = unit_price(10.0, 'Tape 48mm x 100m')
         self.assertEqual(unit, 'metre')
         self.assertAlmostEqual(price, 0.1)
+
+    def test_product_query_variants_are_specific_then_broad(self):
+        variants = build_product_query_variants('OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'OfficeMax')
+        self.assertEqual(variants[0], 'packaging tape medium duty clear 48mm 100m')
+        self.assertEqual(variants[1], 'packaging tape 48mm 100m')
+        self.assertEqual(variants[2], 'packaging tape')
+
+    def test_sitemap_query_ranking_finds_plain_tape_and_memo_refill(self):
+        urls = [
+            'https://www.warehousestationery.co.nz/p/ws-packaging-tape-on-dispenser-clear-48mm-x-100m/W2892249.html',
+            'https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html',
+            'https://www.warehousestationery.co.nz/p/ws-foldback-clips-15mm-12-pack/W2213332.html',
+            'https://www.warehousestationery.co.nz/p/ws-memo-cube-refill-half-size-multi-coloured/W1.html',
+            'https://www.warehousestationery.co.nz/p/ws-memo-cube-full-size-complete-multi-coloured/W2.html',
+        ]
+        tape = 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear'
+        ranked = select_ws_candidates_for_queries(tape, build_product_query_variants(tape, 'OfficeMax'), urls, 3)
+        self.assertIn('W2892246', ranked[0][0])
+        self.assertTrue(any('W2892246' in url for url, _s in ranked[:3]))
+        cube = 'OfficeMax Memo Cube Refill 97x97mm Half Size Pastel Colours'
+        ranked = select_ws_candidates_for_queries(cube, build_product_query_variants(cube, 'OfficeMax'), urls, 3)
+        self.assertTrue(any('memo-cube-refill-half-size' in url for url, _s in ranked[:3]))
+
+    def test_sitemap_candidate_hydrates_same_url_manual_price(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tape', 'name': 'OfficeMax Packaging Tape 48mm x 100m Clear',
+                'brand': 'OFFICEMAX', 'source': 'jsonld'
+            })
+            url = 'https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html'
+            upsert_product(con, ids['warehousestationery'], {
+                'product_url': url, 'name': 'WS Packaging Tape Clear 48mm X 100m', 'brand': 'WS',
+                'price': 6.49, 'source': 'manual_csv'
+            })
+            run_id = create_run(con, notes='test')
+            comp = con.execute('select * from products where id=?', (comp_id,)).fetchone()
+            product_id = store_sitemap_candidate(con, run_id, ids['warehousestationery'], comp, url, 'packaging tape 48mm 100m', 1, 1.0)
+            row = con.execute('select * from products where id=?', (product_id,)).fetchone()
+            self.assertEqual(row['price'], 6.49)
+            self.assertEqual(row['source'], 'search')
+            metadata = json.loads(row['source_metadata_json'])
+            self.assertEqual(metadata['retrieval_source'], 'ws_sitemap')
+            self.assertEqual(metadata['hydrated_from_source'], 'manual_csv')
+            missing_id = store_sitemap_candidate(con, run_id, ids['warehousestationery'], comp, url.replace('W2892246', 'W9999999'), 'packaging tape', 2, 0.5)
+            missing = con.execute('select * from products where id=?', (missing_id,)).fetchone()
+            self.assertIsNone(missing['price'])
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def test_sitemap_snippet_mention_extracts_price_without_fetching(self):
         tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)

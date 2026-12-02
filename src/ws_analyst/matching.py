@@ -9,7 +9,7 @@ from typing import Any
 
 from .brands import brand_segment, is_house_brand
 from .db import insert_product_match
-from .product_types import same_core_product_type
+from .product_types import core_product_type, same_core_product_type
 
 
 def norm_text(value: str | None) -> str:
@@ -39,13 +39,112 @@ def dimension_keys(value: str | None) -> set[str]:
     without_multi = re.sub(r'\b\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*mm\b', ' ', text)
     for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*mm\b', without_multi):
         keys.add(f'{match.group(1)}mm')
+    if not keys:
+        for match in re.finditer(r'\ba([0-9])\b', text):
+            keys.add(f'a{match.group(1)}')
     return keys
+
+
+def dimension_pairs(value: str | None) -> list[tuple[float, float]]:
+    text = (value or '').lower()
+    pairs = []
+    for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text):
+        pairs.append(tuple(sorted([float(match.group(1)), float(match.group(2))])))
+    return pairs
+
+
+def dimension_pair_similarity(a: str | None, b: str | None) -> float:
+    best = 0.0
+    for left in dimension_pairs(a):
+        for right in dimension_pairs(b):
+            shared = sum(1 for value in left if value in right)
+            ratios = [abs(lv - rv) / max(lv, rv) for lv, rv in zip(left, right)]
+            if max(ratios) <= 0.03:
+                similarity = 0.95
+            elif shared and max(ratios) <= 0.10:
+                similarity = 0.85
+            elif shared and max(ratios) <= 0.30:
+                similarity = 0.55
+            elif shared:
+                similarity = 0.35
+            elif max(ratios) <= 0.10:
+                similarity = 0.70
+            else:
+                similarity = 0.0
+            best = max(best, similarity)
+    return best
 
 
 def measurement_incompatible(a: str | None, b: str | None) -> bool:
     da, db = dimension_keys(a), dimension_keys(b)
     # Pack counts may differ for equivalent products, but physical mm dimensions should not.
     return bool(da and db and not (da & db))
+
+
+FORMAT_FEATURE_PATTERNS = {
+    'dispenser': re.compile(r'\bdispenser\b', re.I),
+    'holder': re.compile(r'\bholder\b', re.I),
+    'kit': re.compile(r'\bkit\b', re.I),
+    'mobile': re.compile(r'\bmobile\b', re.I),
+    'refill': re.compile(r'\brefill\b', re.I),
+    'cleaner': re.compile(r'\bcleaner\b', re.I),
+    'marker': re.compile(r'\bmarkers?\b', re.I),
+    'easel': re.compile(r'\beasel\b', re.I),
+    'film': re.compile(r'\bfilm\b', re.I),
+    'planner': re.compile(r'\bplanner\b', re.I),
+    'combo': re.compile(r'\bcombo\b', re.I),
+    'stand': re.compile(r'\bstand\b', re.I),
+    'eraser': re.compile(r'\berasers?\b', re.I),
+    'magnets': re.compile(r'\bmagnets?\b', re.I),
+    'corkboard': re.compile(r'\bcorkboard\b', re.I),
+    'accessories': re.compile(r'\baccessory\b|\baccessories\b', re.I),
+    'tray': re.compile(r'\btray\b', re.I),
+    'weekly': re.compile(r'\bweekly\b', re.I),
+    'daily': re.compile(r'\bdaily\b', re.I),
+    'monthly': re.compile(r'\bmonthly\b', re.I),
+    'week': re.compile(r'\bweeks?\b', re.I),
+    'month': re.compile(r'\bmonths?\b', re.I),
+    'undated': re.compile(r'\bundated\b', re.I),
+    'student': re.compile(r'\bstudent\b', re.I),
+    'meal': re.compile(r'\bmeal\b', re.I),
+    'teacher': re.compile(r'\bteachers?\b', re.I),
+}
+
+
+def strip_standard_format_features(value: str | None, standard_features: list[str] | None = None) -> str:
+    text = value or ''
+    for feature in standard_features or []:
+        text = re.sub(re.escape(feature), ' ', text, flags=re.I)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def format_features(value: str | None, standard_features: list[str] | None = None) -> set[str]:
+    text = strip_standard_format_features(value, standard_features).lower()
+    features = {name for name, pattern in FORMAT_FEATURE_PATTERNS.items() if pattern.search(text)}
+    if 'memo cube' in text and re.search(r'\bcomplete\b', text, re.I):
+        features.add('holder')
+    return features
+
+
+def format_incompatibility(
+    competitor_name: str | None,
+    candidate_name: str | None,
+    standard_features: list[str] | None = None,
+) -> str | None:
+    if core_product_type(competitor_name) and not same_core_product_type(competitor_name, candidate_name):
+        return None
+    competitor_features = format_features(competitor_name, standard_features)
+    candidate_features = format_features(candidate_name, standard_features)
+    extra = sorted(candidate_features - competitor_features)
+    missing = sorted(competitor_features - candidate_features)
+    if not extra and not missing:
+        return None
+    parts = []
+    if extra:
+        parts.append('candidate has ' + '/'.join(extra))
+    if missing:
+        parts.append('candidate lacks ' + '/'.join(missing))
+    return '; '.join(parts)
 
 
 def name_similarity(a: str | None, b: str | None, brand_a: str | None = None, brand_b: str | None = None) -> float:
@@ -129,11 +228,59 @@ def exact_mpn_match(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> sqlite3.Ro
     return None
 
 
+MATERIAL_FEATURE_TOKENS = {'porcelain', 'acrylic', 'glass', 'aluminium', 'aluminum', 'lacquered', 'steel'}
+
+
+def material_features(value: str | None) -> set[str]:
+    return {token for token in re.findall(r'[a-z]+', (value or '').lower()) if token in MATERIAL_FEATURE_TOKENS}
+
+
+def pack_count(value: str | None) -> float | None:
+    text = (value or '').lower()
+    match = re.search(r'\b(?:carton|box|pack|pkt)\s+of\s+(\d+(?:\.\d+)?)\b', text)
+    if not match:
+        match = re.search(r'\b(\d+(?:\.\d+)?)\s?(?:pack|pcs|pieces)\b', text)
+    return float(match.group(1)) if match else None
+
+
+def candidate_relevance_score(comp: sqlite3.Row, row: sqlite3.Row) -> float:
+    score = name_similarity(comp['name'], row['name'], comp['brand'], row['brand'])
+    core = core_product_type(comp['name'])
+    if core:
+        score += 0.30 if same_core_product_type(comp['name'], row['name']) else -0.30
+    competitor_dimensions = dimension_keys(comp['name'])
+    candidate_dimensions = dimension_keys(row['name'])
+    if competitor_dimensions and candidate_dimensions:
+        if competitor_dimensions & candidate_dimensions:
+            score += 0.15
+        else:
+            score += (0.35 * dimension_pair_similarity(comp['name'], row['name'])) - 0.20
+    elif competitor_dimensions and not candidate_dimensions:
+        score -= 0.05
+    competitor_pack = pack_count(comp['name'])
+    candidate_pack = pack_count(row['name'])
+    if competitor_pack and candidate_pack:
+        score += 0.12 if competitor_pack == candidate_pack else -0.08
+    competitor_materials = material_features(comp['name'])
+    candidate_materials = material_features(row['name'])
+    if competitor_materials and candidate_materials:
+        score += 0.20 if competitor_materials & candidate_materials else -0.20
+    if format_incompatibility(comp['name'], row['name']):
+        score -= 0.20
+    return round(score, 4)
+
+
 def best_name_matches(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> list[tuple[sqlite3.Row, float]]:
     scored = [
         (row, name_similarity(comp['name'], row['name'], comp['brand'], row['brand']))
         for row in ws_rows
     ]
+    scored.sort(key=lambda item: (item[1], item[0]['source_date'] or '', int(item[0]['id'])), reverse=True)
+    return scored
+
+
+def best_candidate_matches(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> list[tuple[sqlite3.Row, float]]:
+    scored = [(row, candidate_relevance_score(comp, row)) for row in ws_rows]
     scored.sort(key=lambda item: (item[1], item[0]['source_date'] or '', int(item[0]['id'])), reverse=True)
     return scored
 
@@ -375,7 +522,7 @@ def run_matching(
         'competitor_products': len(competitors), 'ws_products': len(all_ws_rows),
         'ws_products_after_dedupe': len(ws_rows), 'inserted': 0, 'auto_matched': 0,
         'manual_review': 0, 'no_match': 0, 'no_ws_source': 0, 'identical': 0, 'equivalent': 0,
-        'house_brand_segment': 0, 'llm_judged': 0, 'llm_errors': 0, 'llm_rejected': 0,
+        'house_brand_segment': 0, 'llm_judged': 0, 'llm_errors': 0, 'llm_rejected': 0, 'format_rejected': 0,
     }
     for comp in competitors:
         if not ws_rows:
@@ -409,11 +556,25 @@ def run_matching(
             continue
 
         if candidate_map is not None:
-            pool = [rows_by_id[pid] for pid in candidate_map.get(int(comp['id']), []) if pid in rows_by_id]
+            base_ids = list(dict.fromkeys(candidate_map.get(int(comp['id']), [])))
+            base_rows = [rows_by_id[pid] for pid in base_ids if pid in rows_by_id]
+            base_row_ids = {int(row['id']) for row in base_rows}
+            fallback_min_score = float(match_cfg.get('historical_fallback_min_score', 0.45))
+            fallback_limit = int(match_cfg.get('historical_fallback_max_candidates', 5))
+            fallback_rows = []
+            for row, score in best_name_matches(comp, ws_rows):
+                if int(row['id']) in base_row_ids:
+                    continue
+                if score < fallback_min_score or len(fallback_rows) >= fallback_limit:
+                    break
+                fallback_rows.append(row)
+            pool = base_rows + fallback_rows
+            pool_limit = int(match_cfg.get('candidate_pool_per_product', 8))
+            scored = best_candidate_matches(comp, pool)[:pool_limit]
         else:
             pool = ws_rows
-        scored = best_name_matches(comp, pool)
-        rule = rule_evaluation(comp, scored, auto_threshold, review_threshold, close_delta)
+            scored = best_candidate_matches(comp, pool)
+        rule = rule_evaluation(comp, best_name_matches(comp, pool), auto_threshold, review_threshold, close_delta)
 
         if not use_llm_judge:
             # Legacy deterministic path, retained for tests and comparison.
@@ -453,12 +614,43 @@ def run_matching(
             continue
 
         max_judge_candidates = int(config.get('llm_judge', {}).get('max_candidates_per_product', 3))
-        judge_rows = [row for row, _score in scored[:max_judge_candidates]]
+        standard_features = config.get('llm_judge', {}).get('standard_included_features') or []
+        compatible_scored = []
+        format_rejections = []
+        for row, score in scored:
+            mismatch = format_incompatibility(comp['name'], row['name'], standard_features)
+            if mismatch:
+                format_rejections.append((row, score, mismatch))
+            else:
+                compatible_scored.append((row, score))
+        judge_rows = [row for row, _score in compatible_scored[:max_judge_candidates]]
         if not judge_rows:
-            insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WSL candidates were available for the LLM judge')
-            summary['inserted'] += 1
-            summary['no_match'] += 1
-            summary['equivalent'] += 1
+            if format_rejections:
+                details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+                same_type_seen = any(same_core_product_type(comp['name'], row['name']) for row, _score, _mismatch in format_rejections)
+                details['search_candidate_quality'] = 'same_type_rejected' if same_type_seen else 'unrelated_search_results'
+                rejection_basis = (
+                    'same-type candidate rejected on format/spec; confirmed range gap'
+                    if same_type_seen else
+                    'search returned unrelated items; not a confirmed range gap'
+                )
+                rejection_text = '; '.join(
+                    f"{row['name']} ({mismatch})" for row, _score, mismatch in format_rejections[:3]
+                )
+                insert_product_match(
+                    con, run_id, int(comp['id']), None, 'name', 0.0, 'no_match',
+                    f"Deterministic format guard rejected all candidates: {rejection_text}; {rejection_basis}; match_type=equivalent; {price_evidence(details)}",
+                    details,
+                )
+                summary['inserted'] += 1
+                summary['no_match'] += 1
+                summary['format_rejected'] += 1
+                summary['equivalent'] += 1
+            else:
+                insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WSL candidates were available for the LLM judge')
+                summary['inserted'] += 1
+                summary['no_match'] += 1
+                summary['equivalent'] += 1
             continue
         if env is None or data_dir is None:
             raise RuntimeError('LLM judge requires env and data_dir')
@@ -521,16 +713,29 @@ def run_matching(
             summary['equivalent'] += 1
             continue
         from .llm_judge import accessory_guardrail_reason
-        judge_confidence = float(result.confidence)
-        guardrail_reason = accessory_guardrail_reason(result, config.get('llm_judge', {}).get('standard_included_features') or [])
-        confidence = judge_confidence
-        if guardrail_reason and confidence > 0.79:
-            confidence = 0.79
-        if guardrail_reason and confidence != judge_confidence:
-            llm_common['llm_guardrail_applied'] = 1
-            llm_common['llm_guardrail_reason'] = (
-                f'capped {judge_confidence:.3f} to {confidence:.3f}: {guardrail_reason}'
+        confidence = float(result.confidence)
+        guardrail_reason = accessory_guardrail_reason(result, standard_features)
+        selected_format_mismatch = format_incompatibility(comp['name'], selected['name'], standard_features)
+        if selected_format_mismatch or guardrail_reason:
+            rejection_reason = selected_format_mismatch or str(guardrail_reason)
+            details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+            details.update(llm_common)
+            if guardrail_reason:
+                llm_common['llm_guardrail_applied'] = 1
+                llm_common['llm_guardrail_reason'] = f'format rejection: {guardrail_reason}'
+                details['llm_guardrail_applied'] = 1
+                details['llm_guardrail_reason'] = llm_common['llm_guardrail_reason']
+            insert_product_match(
+                con, run_id, int(comp['id']), None, 'name', 0.0, 'no_match',
+                f"Deterministic format guard rejected selected candidate {selected['name']}: {rejection_reason}; match_type=equivalent; {price_evidence(details)}",
+                details,
             )
+            summary['inserted'] += 1
+            summary['no_match'] += 1
+            summary['llm_rejected'] += 1
+            summary['format_rejected'] += 1
+            summary['equivalent'] += 1
+            continue
         if confidence >= auto_threshold:
             status = 'auto_matched'
         elif confidence >= review_threshold:
@@ -540,9 +745,10 @@ def run_matching(
         no_search_price = selected['source'] == 'search' and selected['price'] is None
         ambiguous_search_price = search_price_ambiguous(selected)
         stale_price = stale_search_price(selected)
-        if no_search_price or ambiguous_search_price or stale_price:
-            if status == 'auto_matched':
-                status = 'manual_review'
+        if no_search_price:
+            status = 'manual_review'
+        elif (ambiguous_search_price or stale_price) and status == 'auto_matched':
+            status = 'manual_review'
         details = add_rule_details(match_details(comp, selected, 'equivalent'), rule)
         details.update(llm_common)
         evidence = (

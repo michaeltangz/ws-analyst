@@ -32,7 +32,87 @@ class RobotsPolicy:
     def allowed(self, url: str) -> bool:
         if self.allow_all or self.parser is None:
             return True
+        if wildcard_robots_disallowed(self.text, url):
+            return False
         return bool(self.parser.can_fetch('*', url))
+
+
+def robots_groups(robots_text: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    groups: list[tuple[list[str], list[tuple[str, str]]]] = []
+    agents: list[str] = []
+    rules: list[tuple[str, str]] = []
+    rules_started = False
+
+    def flush() -> None:
+        nonlocal agents, rules, rules_started
+        if agents or rules:
+            groups.append((agents, rules))
+        agents = []
+        rules = []
+        rules_started = False
+
+    for raw in robots_text.splitlines():
+        if not raw.strip():
+            flush()
+            continue
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        if ':' not in line:
+            continue
+        key, value = line.split(':', 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key == 'user-agent':
+            if rules_started:
+                flush()
+            agents.append(value.lower())
+        elif key in {'allow', 'disallow'}:
+            rules_started = True
+            rules.append((key, value))
+    flush()
+    return groups
+
+
+def robots_rule_matches(rule: str, path_query: str) -> bool:
+    if not rule:
+        return False
+    terminal = rule.endswith('$')
+    if terminal:
+        rule = rule[:-1]
+    pattern = re.escape(rule).replace(r'\*', '.*')
+    if terminal:
+        pattern += '$'
+    return re.match(pattern, path_query) is not None
+
+
+def wildcard_robots_disallowed(robots_text: str, url: str) -> bool:
+    """Return True when wildcard robots rules disallow url.
+
+    urllib.robotparser treats '*' literally, but major sites use it as a wildcard.
+    This small matcher implements the wildcard semantics needed for rules such as
+    /search?q=* and *q=*. Longer matching rules win; Allow wins ties.
+    """
+    if not robots_text:
+        return False
+    parts = urllib.parse.urlsplit(url)
+    path_query = parts.path or '/'
+    if parts.query:
+        path_query += '?' + parts.query
+    matches: list[tuple[int, str]] = []
+    for agents, rules in robots_groups(robots_text):
+        if '*' not in agents:
+            continue
+        for kind, rule in rules:
+            if robots_rule_matches(rule, path_query):
+                matches.append((len(rule.replace('*', '').rstrip('$')), kind))
+    if not matches:
+        return False
+    longest = max(length for length, _kind in matches)
+    winners = [kind for length, kind in matches if length == longest]
+    if 'allow' in winners:
+        return False
+    return 'disallow' in winners
 
 
 def robots_url_for(url: str) -> str:
