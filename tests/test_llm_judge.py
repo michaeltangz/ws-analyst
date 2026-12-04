@@ -11,7 +11,7 @@ from ws_analyst.db import connect, create_run, init_db, insert_agent_step, inser
 from ws_analyst.evaluation import evaluate_ground_truth
 from ws_analyst.config import load_config
 from ws_analyst.llm_judge import JudgeResult, KeyDifferences, accessory_guardrail_reason, validate_judge_result
-from ws_analyst.matching import run_matching
+from ws_analyst.matching import run_matching, surface_material_incompatibility
 
 
 def fake_structured_agent(payload: dict, reasoning_tokens: int = 321):
@@ -288,6 +288,74 @@ class LlmJudgeTests(unittest.TestCase):
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+    def run_surface_material_case(self, candidate_name):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/whiteboard', 'name': 'OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm',
+                'brand': 'OFFICEMAX', 'price': 100.14, 'source': 'jsonld'
+            })
+            ws_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': 'https://ws.example/whiteboard', 'name': candidate_name,
+                'brand': 'WS', 'price': 69.99, 'source': 'search', 'source_date': utc_now()
+            })
+            payload = {
+                'best_candidate_id': ws_id,
+                'is_equivalent': True,
+                'product_type': 'whiteboard',
+                'key_differences': {'size': 'same', 'material': None, 'pack': None, 'other': None},
+                'confidence': 0.9,
+                'reason': 'Same magnetic whiteboard size.',
+            }
+            env = {'OPENROUTER_BASE_URL': 'https://example.invalid', 'OPENROUTER_API_KEY': 'x', 'OPENROUTER_MODEL': 'model'}
+            config = {
+                'matching': {'auto_threshold': 0.82, 'review_threshold': 0.60, 'close_second_delta': 0.05},
+                'llm_judge': {'max_candidates_per_product': 3},
+            }
+            run_id = create_run(con, notes='test')
+            with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_structured_agent(payload)):
+                run_matching(
+                    con, run_id, ids['officemax'], ids['warehousestationery'], config,
+                    env=env, data_dir=Path(tmp.name).parent, use_llm_judge=True,
+                    candidate_map={comp_id: [ws_id]},
+                )
+            row = dict(con.execute('select * from product_matches where run_id=?', (run_id,)).fetchone())
+            con.close()
+            return row
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def test_surface_material_mismatch_caps_auto_match_at_manual_review(self):
+        self.assertEqual(
+            surface_material_incompatibility(
+                'OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm',
+                'WS Aluminum Magnetic Whiteboard 600 x 900mm',
+            ),
+            'acrylic vs aluminium',
+        )
+        row = self.run_surface_material_case('WS Aluminium Magnetic Whiteboard 600 x 900mm')
+        self.assertEqual(row['status'], 'manual_review')
+        self.assertIn('explicit surface-material mismatch: acrylic vs aluminium; auto-match blocked', row['evidence'])
+        self.assertEqual(json.loads(row['llm_key_differences_json'])['material'], 'acrylic vs aluminium')
+
+    def test_same_surface_material_does_not_cap_auto_match(self):
+        row = self.run_surface_material_case('WS Acrylic Magnetic Whiteboard 600 x 900mm')
+        self.assertEqual(row['status'], 'auto_matched')
+        self.assertNotIn('explicit surface-material mismatch', row['evidence'])
+        self.assertIsNone(json.loads(row['llm_key_differences_json'])['material'])
+
+    def test_one_sided_surface_material_does_not_cap_auto_match(self):
+        row = self.run_surface_material_case('WS Magnetic Whiteboard 600 x 900mm')
+        self.assertEqual(row['status'], 'auto_matched')
+        self.assertNotIn('explicit surface-material mismatch', row['evidence'])
+        self.assertIsNone(json.loads(row['llm_key_differences_json'])['material'])
 
     def test_selected_sitemap_candidate_without_price_is_manual_review(self):
         tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)

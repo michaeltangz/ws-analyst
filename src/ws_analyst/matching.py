@@ -229,10 +229,20 @@ def exact_mpn_match(comp: sqlite3.Row, ws_rows: list[sqlite3.Row]) -> sqlite3.Ro
 
 
 MATERIAL_FEATURE_TOKENS = {'porcelain', 'acrylic', 'glass', 'aluminium', 'aluminum', 'lacquered', 'steel'}
+MATERIAL_ALIASES = {'aluminum': 'aluminium'}
 
 
 def material_features(value: str | None) -> set[str]:
-    return {token for token in re.findall(r'[a-z]+', (value or '').lower()) if token in MATERIAL_FEATURE_TOKENS}
+    tokens = {token for token in re.findall(r'[a-z]+', (value or '').lower()) if token in MATERIAL_FEATURE_TOKENS}
+    return {MATERIAL_ALIASES.get(token, token) for token in tokens}
+
+
+def surface_material_incompatibility(competitor_name: str | None, candidate_name: str | None) -> str | None:
+    competitor_materials = material_features(competitor_name)
+    candidate_materials = material_features(candidate_name)
+    if not competitor_materials or not candidate_materials or competitor_materials & candidate_materials:
+        return None
+    return '/'.join(sorted(competitor_materials)) + ' vs ' + '/'.join(sorted(candidate_materials))
 
 
 def pack_count(value: str | None) -> float | None:
@@ -714,6 +724,10 @@ def run_matching(
             continue
         from .llm_judge import accessory_guardrail_reason
         confidence = float(result.confidence)
+        selected_material_mismatch = surface_material_incompatibility(comp['name'], selected['name'])
+        if selected_material_mismatch:
+            result.key_differences.material = selected_material_mismatch
+            llm_common['llm_key_differences_json'] = json.dumps(result.key_differences.model_dump(), ensure_ascii=False)
         guardrail_reason = accessory_guardrail_reason(result, standard_features)
         selected_format_mismatch = format_incompatibility(comp['name'], selected['name'], standard_features)
         if selected_format_mismatch or guardrail_reason:
@@ -745,6 +759,8 @@ def run_matching(
         no_search_price = selected['source'] == 'search' and selected['price'] is None
         ambiguous_search_price = search_price_ambiguous(selected)
         stale_price = stale_search_price(selected)
+        if selected_material_mismatch and status == 'auto_matched':
+            status = 'manual_review'
         if no_search_price:
             status = 'manual_review'
         elif (ambiguous_search_price or stale_price) and status == 'auto_matched':
@@ -757,6 +773,8 @@ def run_matching(
         )
         if llm_common.get('llm_guardrail_applied'):
             evidence += '; accessory guardrail ' + str(llm_common['llm_guardrail_reason'])
+        if selected_material_mismatch:
+            evidence += f'; explicit surface-material mismatch: {selected_material_mismatch}; auto-match blocked'
         if no_search_price:
             evidence += '; search result had no price, forced manual review'
         if ambiguous_search_price:
