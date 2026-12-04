@@ -110,7 +110,17 @@ def build_product_query_variants(name: str, brand: str | None) -> list[str]:
 def canonical_product_url(url: str | None) -> str | None:
     if not url:
         return None
-    return url.split('?', 1)[0].rstrip('/').lower()
+    cleaned = url.split('?', 1)[0].split('#', 1)[0].rstrip('/')
+    parts = urllib.parse.urlsplit(cleaned)
+    path = re.sub(
+        r'/w(\d+\.html?)$',
+        lambda match: '/W' + match.group(1),
+        parts.path,
+        flags=re.I,
+    )
+    if parts.scheme and parts.netloc:
+        return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, '', ''))
+    return path
 
 
 def canonical_params(query: str) -> dict[str, Any]:

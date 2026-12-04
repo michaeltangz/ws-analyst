@@ -12,6 +12,7 @@ from ws_analyst.matching import parse_quantity, run_matching, unit_price
 from ws_analyst.search_ws import (
     build_product_query_variants,
     build_search_queries,
+    canonical_product_url,
     compare_manual_search_prices,
     is_ws_product_url,
     parse_snippet_price,
@@ -47,6 +48,15 @@ class SearchWsTests(unittest.TestCase):
         self.assertTrue(q1.startswith('paper cup'))
         q1, _ = build_search_queries('OfficeMax Vehicle & Lone Worker First Aid Kit 27 Piece', 'OFFICEMAX')
         self.assertTrue(q1.startswith('first aid kit'))
+
+    def test_canonical_product_url_preserves_path_case_but_uppercases_product_code(self):
+        url = canonical_product_url('HTTPS://WWW.WarehouseStationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/w2892246.html?srsltid=abc')
+        self.assertEqual(
+            url,
+            'https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html',
+        )
+        self.assertIn('/W2892246.html', url)
+        self.assertNotIn('/w2892246.html', url)
 
     def test_price_parsing_and_url_filter(self):
         parsed = parse_snippet_price('WS Tape', 'Was $8.99, now $5.99 incl GST')
@@ -115,9 +125,10 @@ class SearchWsTests(unittest.TestCase):
             metadata = json.loads(row['source_metadata_json'])
             self.assertEqual(metadata['retrieval_source'], 'ws_sitemap')
             self.assertEqual(metadata['hydrated_from_source'], 'manual_csv')
-            missing_id = store_sitemap_candidate(con, run_id, ids['warehousestationery'], comp, url.replace('W2892246', 'W9999999'), 'packaging tape', 2, 0.5)
+            missing_id = store_sitemap_candidate(con, run_id, ids['warehousestationery'], comp, url.replace('W2892246', 'w9999999'), 'packaging tape', 2, 0.5)
             missing = con.execute('select * from products where id=?', (missing_id,)).fetchone()
             self.assertIsNone(missing['price'])
+            self.assertTrue(missing['product_url'].endswith('/W9999999.html'))
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)
