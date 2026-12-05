@@ -1,0 +1,414 @@
+{
+  "model": "typesafe/jev-1.14",
+  "run_label": "final_pairwise_unknown_v4",
+  "variant": "pairwise_unknown_v4",
+  "evaluation_group": "held_out",
+  "source_inputs": "data/m5_replay/pass1",
+  "rows": [
+    {
+      "sample_id": "MT02",
+      "competitor_product": "OfficeMax Memo Cube Refill 97x97mm Half Size Pastel Colours",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-memo-cube-refill-half-size-multi-coloured/W2216205.html",
+      "jev_status": "ok",
+      "choice": "c79",
+      "selected_name": "ws memo cube refill half size multi coloured",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-memo-cube-refill-half-size-multi-coloured/W2216205.html",
+      "selected_product_code": "W2216205",
+      "selected_probability": 0.95,
+      "confidence": 0.9,
+      "probabilities": {
+        "no_equivalent": 0.05,
+        "c79": 0.95
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "incompatible",
+      "usage": {
+        "input_tokens": 814,
+        "output_tokens": 39,
+        "cost": 3.4188e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.4188e-05,
+          "upstream_inference_prompt_cost": 3.4188e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512468-DxI82KdFKmnb4LUaJCos"
+    },
+    {
+      "sample_id": "MT05",
+      "competitor_product": "OfficeMax Medium Duty Packaging Tape 48mm x 100m Tan",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-tan-48mm-x-100m/W2892254.html",
+      "jev_status": "ok",
+      "choice": "c30",
+      "selected_name": "WS Packaging Tape Tan 48mm X 100m",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-tan-48mm-x-100m/W2892254.html",
+      "selected_product_code": "W2892254",
+      "selected_probability": 0.79,
+      "confidence": 0.72,
+      "probabilities": {
+        "no_equivalent": 0.01,
+        "c43": 0.19,
+        "c30": 0.79,
+        "c73": 0.01
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 1243,
+        "output_tokens": 57,
+        "cost": 5.2206e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 5.2206e-05,
+          "upstream_inference_prompt_cost": 5.2206e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512468-yDWw3eXknJFL7f8Qsi01"
+    },
+    {
+      "sample_id": "MT06",
+      "competitor_product": "OfficeMax Shorthand Notebook Top Opening 200 Pages FSC",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.73,
+      "confidence": 0.64,
+      "probabilities": {
+        "no_equivalent": 0.73,
+        "c97": 0.21,
+        "c96": 0.05,
+        "c95": 0.01
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 944,
+        "output_tokens": 58,
+        "cost": 3.9648e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.9648e-05,
+          "upstream_inference_prompt_cost": 3.9648e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512469-2hbqec8i54LfmHGNVLCL"
+    },
+    {
+      "sample_id": "MT10",
+      "competitor_product": "OfficeMax Complete Memo Cube 97x97mm Half Size Pastel Colours",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.79,
+      "confidence": 0.72,
+      "probabilities": {
+        "no_equivalent": 0.79,
+        "c82": 0.21,
+        "c85": 0,
+        "c84": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 1035,
+        "output_tokens": 58,
+        "cost": 4.347e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 4.347e-05,
+          "upstream_inference_prompt_cost": 4.347e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512469-T5wPW4ilR8hGy6DSOcSk"
+    },
+    {
+      "sample_id": "MT11",
+      "competitor_product": "OfficeMax Metal Foldback Clip 50mm Black/Silver, Pack of 12",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-50mm-2-pack/W2213331.html",
+      "jev_status": "ok",
+      "choice": "c47",
+      "selected_name": "ws foldback clips 50mm 2 pack",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-50mm-2-pack/W2213331.html",
+      "selected_product_code": "W2213331",
+      "selected_probability": 0.88,
+      "confidence": 0.84,
+      "probabilities": {
+        "no_equivalent": 0.12,
+        "c47": 0.88,
+        "c88": 0,
+        "c42": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "unknown",
+      "usage": {
+        "input_tokens": 1191,
+        "output_tokens": 57,
+        "cost": 5.0022e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 5.0022e-05,
+          "upstream_inference_prompt_cost": 5.0022e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512470-41dqqFql0rLdjmX0PsoJ"
+    },
+    {
+      "sample_id": "MT12",
+      "competitor_product": "OfficeMax Vehicle & Lone Worker First Aid Kit 27 Piece",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.93,
+      "confidence": 0.91,
+      "probabilities": {
+        "no_equivalent": 0.93,
+        "c101": 0.05,
+        "c102": 0.01,
+        "c104": 0.01
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 899,
+        "output_tokens": 61,
+        "cost": 3.7758e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.7758e-05,
+          "upstream_inference_prompt_cost": 3.7758e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512471-1lyc29IBbRIQQBiIinBw"
+    },
+    {
+      "sample_id": "MT13",
+      "competitor_product": "OfficeMax Foldback Clips 19mm Assorted Colours, Pack of 36",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.94,
+      "confidence": 0.92,
+      "probabilities": {
+        "no_equivalent": 0.94,
+        "c42": 0,
+        "c48": 0.06,
+        "c88": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 1180,
+        "output_tokens": 58,
+        "cost": 4.956e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 4.956e-05,
+          "upstream_inference_prompt_cost": 4.956e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512471-XUcbMw7WacymsIHGrO3U"
+    },
+    {
+      "sample_id": "MT18",
+      "competitor_product": "OfficeMax Porcelain Whiteboard Magnetic 900 x 1200mm",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-1200mm/W2216812.html",
+      "jev_status": "ok",
+      "choice": "c36",
+      "selected_name": "Boyd Visuals Porcelain Whiteboard 900 x 1200mm",
+      "selected_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-1200mm/W2216812.html",
+      "selected_product_code": "W2216812",
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 0,
+        "c36": 1
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 847,
+        "output_tokens": 39,
+        "cost": 3.5574e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.5574e-05,
+          "upstream_inference_prompt_cost": 3.5574e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512472-Ri4DlR7S8ux3j0Ofkos8"
+    },
+    {
+      "sample_id": "MT21",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 1800 x 1200mm",
+      "truth_class": "different_material_alternative",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1800-x-1200mm/W2249967.html",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 1,
+        "c126": 0,
+        "c129": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 1034,
+        "output_tokens": 51,
+        "cost": 4.3428e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 4.3428e-05,
+          "upstream_inference_prompt_cost": 4.3428e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512472-2qtDIpKMtsnmPp64MYVQ"
+    },
+    {
+      "sample_id": "MT22",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 450 x 600mm",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-magnetic-whiteboard-450mm-x-600mm-white/W2548807.html",
+      "jev_status": "ok",
+      "choice": "c139",
+      "selected_name": "ws magnetic whiteboard 450mm x 600mm white",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-magnetic-whiteboard-450mm-x-600mm-white/W2548807.html",
+      "selected_product_code": "W2548807",
+      "selected_probability": 0.98,
+      "confidence": 0.96,
+      "probabilities": {
+        "no_equivalent": 0.02,
+        "c139": 0.98
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 819,
+        "output_tokens": 41,
+        "cost": 3.4398e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.4398e-05,
+          "upstream_inference_prompt_cost": 3.4398e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512473-LySBbNikUznSkJhTB38z"
+    },
+    {
+      "sample_id": "MT24",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 1200 x 900mm",
+      "truth_class": "different_material_alternative",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-1200mm/W2216812.html",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 1,
+        "c72": 0,
+        "c36": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 1045,
+        "output_tokens": 49,
+        "cost": 4.389e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 4.389e-05,
+          "upstream_inference_prompt_cost": 4.389e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512473-DhDZRq1vFh643zc8qbwi"
+    },
+    {
+      "sample_id": "MT25",
+      "competitor_product": "OfficeMax A3 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 1,
+        "c164": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 773,
+        "output_tokens": 41,
+        "cost": 3.2466e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.2466e-05,
+          "upstream_inference_prompt_cost": 3.2466e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512719-yK9Hnna1Hio21q6cQlt0",
+      "coverage_note": "judged from pass4 input to complete coverage; no variant retuning"
+    }
+  ],
+  "usage": {
+    "cost": 0.0004966079999999999,
+    "input_tokens": 11824,
+    "output_tokens": 609
+  },
+  "note": "Optimized compact shadow classification only. No production matcher, retrieval, prompts, or thresholds changed.",
+  "coverage_completion": {
+    "added_rows": [
+      "MT25"
+    ],
+    "input_source": "data/m5_replay/pass4/agent_runs/run_42/matcher",
+    "extra_usage": {
+      "cost": 3.2466e-05,
+      "input_tokens": 773,
+      "output_tokens": 41
+    },
+    "note": "Coverage correction only. The already-selected pairwise_unknown_v4 variant was not retuned."
+  }
+}
