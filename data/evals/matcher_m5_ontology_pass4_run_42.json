@@ -1,0 +1,474 @@
+{
+  "run_id": 42,
+  "pass": 4,
+  "summary": {
+    "competitor_products": 25,
+    "ws_products": 139,
+    "ws_products_after_dedupe": 139,
+    "inserted": 25,
+    "auto_matched": 5,
+    "manual_review": 11,
+    "no_match": 9,
+    "no_ws_source": 0,
+    "identical": 0,
+    "equivalent": 25,
+    "house_brand_segment": 14,
+    "llm_judged": 21,
+    "llm_errors": 0,
+    "llm_rejected": 7,
+    "format_rejected": 4,
+    "ontology_assignments": 93,
+    "ontology_rejected": 4,
+    "ontology_alternatives": 4
+  },
+  "llm_usage": {
+    "requests": 21,
+    "tokens": 59516,
+    "cost": 0.0010206016
+  },
+  "rows": [
+    {
+      "competitor_product_id": 1,
+      "competitor_name": "OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.95,
+        "ws_name": "ws packaging tape clear 48mm x 100m",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html",
+        "llm_reason": "Same clear packaging tape format, 48mm width, 100m length, and single plain roll.",
+        "evidence": "LLM equivalence confidence 0.950; rule similarity 0.878 (manual_review); type=packaging_tape; reason=Same clear packaging tape format, 48mm width, 100m length, and single plain roll.; match_type=equivalent; search result had no price, forced manual review; shelf comp=5.62 ws=None delta=None pct_delta=None%; unit/metre comp=0.0562 ws=None delta=None; price_source=none price_confidence=0.0",
+        "ontology_category": "packaging_tape",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 2,
+      "competitor_name": "OfficeMax Memo Cube Refill 97x97mm Half Size Pastel Colours",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.86,
+        "ws_name": "ws memo cube refill half size multi coloured",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-memo-cube-refill-half-size-multi-coloured/W2216205.html",
+        "llm_reason": "Both are half-size memo cube refills. The candidate's normalized colour scheme is pastel, matching the OfficeMax pastel refill; dimensions are unspecified but size class aligns.",
+        "evidence": "LLM equivalence confidence 0.860; rule similarity 0.679 (manual_review); type=memo cube refill; reason=Both are half-size memo cube refills. The candidate's normalized colour scheme is pastel, matching the OfficeMax pastel refill; dimensions are unspecified but size class aligns.; match_type=equivalent; search result had no price, forced manual review; shelf comp=4.82 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "memo_cube",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 3,
+      "competitor_name": "OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "auto_matched",
+        "confidence": 0.9,
+        "ws_name": "ws foldback clips 15mm 12 pack",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-15mm-12-pack/W2213332.html",
+        "llm_reason": "Same foldback clip type, 15mm size, and 12-pack quantity; candidate colour is unspecified, not a confirmed mismatch.",
+        "evidence": "LLM equivalence confidence 0.900; rule similarity 0.734 (manual_review); type=foldback clips; reason=Same foldback clip type, 15mm size, and 12-pack quantity; candidate colour is unspecified, not a confirmed mismatch.; match_type=equivalent; shelf comp=1.94 ws=4.99 delta=3.05 pct_delta=157.22%; unit/item comp=0.161667 ws=0.415833 delta=0.254166; price_source=search price_confidence=0.65",
+        "ontology_category": null,
+        "ontology_status": "unknown",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 4,
+      "competitor_name": "OfficeMax Hot Paper Cups Double Wall 400ml, Carton of 500",
+      "candidate_pool_size": 5,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": "No candidate is a 400ml double-wall hot paper cup; candidates are smaller or larger party-style paper cups.",
+        "evidence": "LLM judge rejected all candidates as not the same kind of product: No candidate is a 400ml double-wall hot paper cup; candidates are smaller or larger party-style paper cups.; same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=103.49 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": null,
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 5,
+      "competitor_name": "OfficeMax Medium Duty Packaging Tape 48mm x 100m Tan",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "auto_matched",
+        "confidence": 0.95,
+        "ws_name": "WS Packaging Tape Tan 48mm X 100m",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-tan-48mm-x-100m/W2892254.html",
+        "llm_reason": "Same packaging tape type, tan colour, 48mm width, 100m length, and single plain roll; brand differs but is acceptable.",
+        "evidence": "LLM equivalence confidence 0.950; rule similarity 0.873 (manual_review); type=packaging_tape; reason=Same packaging tape type, tan colour, 48mm width, 100m length, and single plain roll; brand differs but is acceptable.; match_type=equivalent; shelf comp=5.62 ws=6.49 delta=0.87 pct_delta=15.48%; unit/metre comp=0.0562 ws=0.0649 delta=0.0087; price_source=search price_confidence=0.7",
+        "ontology_category": "packaging_tape",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 6,
+      "competitor_name": "OfficeMax Shorthand Notebook Top Opening 200 Pages FSC",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": "The promoted product is a top-opening shorthand notebook, while all candidates are wiro (spiral) bound notebooks with soft or hard covers. The core binding format differs, so none is an equivalent product.",
+        "evidence": "LLM judge rejected all candidates as not the same kind of product: The promoted product is a top-opening shorthand notebook, while all candidates are wiro (spiral) bound notebooks with soft or hard covers. The core binding format differs, so none is an equivalent product.; same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=4.59 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": null,
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 7,
+      "competitor_name": "OfficeMax Memo Cube Refill 97x97mm Full Size White",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": null,
+        "evidence": "Deterministic format guard rejected all candidates: ws memo cube refill small white (ontology guard: size_class differs: full vs small); ws memo cube refill full size pastel colour multi coloured (ontology guard: colour_scheme differs: white vs pastel); ws memo cube refill half size multi coloured (ontology guard: size_class differs: full vs half; colour_scheme differs: white vs pastel); same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=9.42 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "memo_cube",
+        "ontology_status": "incompatible",
+        "ontology_reasons": [
+          "size_class differs: full vs small"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 8,
+      "competitor_name": "OfficeMax Memo Cube Holder Complete 97x97mm Full Size Pastel Colours",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": null,
+        "evidence": "Deterministic format guard rejected all candidates: ws memo cube full size complete multi coloured (ontology guard: colour_scheme differs: pastel vs assorted_unspecified); ws memo cube refill full size pastel colour multi coloured (ontology guard: form differs: complete vs refill); ws memo cube refill half size multi coloured (ontology guard: form differs: complete vs refill; size_class differs: full vs half); same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=16.47 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "memo_cube",
+        "ontology_status": "incompatible",
+        "ontology_reasons": [
+          "colour_scheme differs: pastel vs assorted_unspecified"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 9,
+      "competitor_name": "OfficeMax Metal Foldback Clip 41mm Black/Silver, Box of 12",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "auto_matched",
+        "confidence": 0.85,
+        "ws_name": "ws foldback clips 41mm black 6 pack",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-41mm-black-6-pack/W2213330.html",
+        "llm_reason": "Same 41mm foldback clip type; pack quantity differs but is allowed.",
+        "evidence": "LLM equivalence confidence 0.850; rule similarity 0.762 (manual_review); type=foldback clip; reason=Same 41mm foldback clip type; pack quantity differs but is allowed.; match_type=equivalent; shelf comp=10.11 ws=6.99 delta=-3.12 pct_delta=-30.86%; unit/item comp=0.8425 ws=1.165 delta=0.3225; price_source=search price_confidence=0.65",
+        "ontology_category": null,
+        "ontology_status": "unknown",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 10,
+      "competitor_name": "OfficeMax Complete Memo Cube 97x97mm Half Size Pastel Colours",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": null,
+        "evidence": "Deterministic format guard rejected all candidates: ws memo cube full size complete multi coloured (ontology guard: size_class differs: half vs full; colour_scheme differs: pastel vs assorted_unspecified); ws memo cube refill full size pastel colour multi coloured (ontology guard: form differs: complete vs refill; size_class differs: half vs full); ws memo cube refill half size multi coloured (ontology guard: form differs: complete vs refill); same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=6.77 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "memo_cube",
+        "ontology_status": "incompatible",
+        "ontology_reasons": [
+          "size_class differs: half vs full",
+          "colour_scheme differs: pastel vs assorted_unspecified"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 11,
+      "competitor_name": "OfficeMax Metal Foldback Clip 50mm Black/Silver, Pack of 12",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "auto_matched",
+        "confidence": 0.9,
+        "ws_name": "ws foldback clips 50mm 2 pack",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-50mm-2-pack/W2213331.html",
+        "llm_reason": "Same 50mm foldback clips; pack quantity differs (2 vs 12) but that does not change product equivalence.",
+        "evidence": "LLM equivalence confidence 0.900; rule similarity 0.625 (manual_review); type=foldback clips; reason=Same 50mm foldback clips; pack quantity differs (2 vs 12) but that does not change product equivalence.; match_type=equivalent; shelf comp=13.67 ws=2.99 delta=-10.68 pct_delta=-78.13%; unit/item comp=1.139167 ws=1.495 delta=0.355833; price_source=search price_confidence=0.65",
+        "ontology_category": null,
+        "ontology_status": "unknown",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 12,
+      "competitor_name": "OfficeMax Vehicle & Lone Worker First Aid Kit 27 Piece",
+      "candidate_pool_size": 5,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": "The promoted item is a vehicle and lone-worker first aid kit (27 piece). The Warehouse Stationery candidates are generic handy-pack, complete, and commercial first aid kits with no evidence of matching vehicle/lone-worker format or piece count, so none is a confirmed equivalent.",
+        "evidence": "LLM judge rejected all candidates as not the same kind of product: The promoted item is a vehicle and lone-worker first aid kit (27 piece). The Warehouse Stationery candidates are generic handy-pack, complete, and commercial first aid kits with no evidence of matching vehicle/lone-worker format or piece count, so none is a confirmed equivalent.; same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=20.69 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": null,
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 13,
+      "competitor_name": "OfficeMax Foldback Clips 19mm Assorted Colours, Pack of 36",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": "No candidate is an equivalent 19mm assorted-colour foldback clip pack. The closest 19mm options are black or pastel/black, and the other candidate is 32mm.",
+        "evidence": "LLM judge rejected all candidates as not the same kind of product: No candidate is an equivalent 19mm assorted-colour foldback clip pack. The closest 19mm options are black or pastel/black, and the other candidate is 32mm.; same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=9.88 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": null,
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 14,
+      "competitor_name": "OfficeMax Dated Year Planner Double Sided Laminated 990x700mm 2027",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.62,
+        "ws_name": "ws 2027 wall planner 1000x700mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-2027-wall-planner-1000x700mm/W3068189.html",
+        "llm_reason": "Both are 2027 dated year wall planners of essentially the same large size class (990x700mm vs 1000x700mm). Candidate lamination and double-sided format are unspecified rather than confirmed mismatches, so it is a plausible equivalent. The 700x500mm laminated leaves planner is a smaller size class and the floral variant is a distinct design, so neither is preferred.",
+        "evidence": "LLM equivalence confidence 0.620; rule similarity 0.450 (no_match); type=Dated year wall planner 2027; reason=Both are 2027 dated year wall planners of essentially the same large size class (990x700mm vs 1000x700mm). Candidate lamination and double-sided format are unspecified rather than confirmed mismatches, so it is a plausible equivalent. The 700x500mm laminated leaves planner is a smaller size class and the floral variant is a distinct design, so neither is preferred.; match_type=equivalent; search result had no price, forced manual review; shelf comp=6.54 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": "unknown",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 15,
+      "competitor_name": "OfficeMax A4 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.62,
+        "ws_name": "Uniti Textured Card A4",
+        "ws_url": "https://www.warehousestationery.co.nz/p/uniti-textured-card-a4/W2997703.html",
+        "llm_reason": "A4 assorted coloured cardstock is the same product type; pack size and gsm/texture differences are noted but do not confirm a different core format.",
+        "evidence": "LLM equivalence confidence 0.620; rule similarity 0.457 (no_match); type=coloured_cardstock; reason=A4 assorted coloured cardstock is the same product type; pack size and gsm/texture differences are noted but do not confirm a different core format.; match_type=equivalent; ontology exact-required attribute unknown: gsm/colour_scheme; auto-match blocked; shelf comp=22.99 ws=15.99 delta=-7.0 pct_delta=-30.45%; price_source=search price_confidence=0.7",
+        "ontology_category": "coloured_cardstock",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 16,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 1200 x 1500mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.6,
+        "ws_name": "boyd visuals porcelain whiteboard 1200 x 1500mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1200-x-1500mm/W2250904.html",
+        "llm_reason": "Both candidates have an explicitly different whiteboard surface material (porcelain or lacquered) than the acrylic promoted product, so they are reviewable alternatives rather than equivalent products.",
+        "evidence": "Ontology material alternative requires manual review: surface_material differs: acrylic vs porcelain; LLM rejected equivalence: Both candidates have an explicitly different whiteboard surface material (porcelain or lacquered) than the acrylic promoted product, so they are reviewable alternatives rather than equivalent products.; match_type=equivalent; shelf comp=295.54 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "alternative",
+        "ontology_reasons": [
+          "surface_material differs: acrylic vs porcelain"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 17,
+      "competitor_name": "OfficeMax Porcelain Whiteboard Magnetic 1200 x 1800mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.9,
+        "ws_name": "boyd visuals porcelain whiteboard 1800 x 1200mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1800-x-1200mm/W2249967.html",
+        "llm_reason": "Same wall-mounted magnetic porcelain whiteboard in the same 1200 x 1800mm size, just listed with dimensions reversed.",
+        "evidence": "LLM equivalence confidence 0.900; rule similarity 0.530 (no_match); type=whiteboard; reason=Same wall-mounted magnetic porcelain whiteboard in the same 1200 x 1800mm size, just listed with dimensions reversed.; match_type=equivalent; search result had no price, forced manual review; shelf comp=616.39 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 18,
+      "competitor_name": "OfficeMax Porcelain Whiteboard Magnetic 900 x 1200mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "auto_matched",
+        "confidence": 0.9,
+        "ws_name": "Boyd Visuals Porcelain Whiteboard 900 x 1200mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-1200mm/W2216812.html",
+        "llm_reason": "Same product type: porcelain magnetic wall-mounted whiteboard in 900 x 1200mm. Size, surface material, form and magnetic property all match; only brand and price differ, which do not affect equivalence.",
+        "evidence": "LLM equivalence confidence 0.900; rule similarity 0.721 (manual_review); type=porcelain magnetic wall-mounted whiteboard; reason=Same product type: porcelain magnetic wall-mounted whiteboard in 900 x 1200mm. Size, surface material, form and magnetic property all match; only brand and price differ, which do not affect equivalence.; match_type=equivalent; shelf comp=243.79 ws=469.99 delta=226.2 pct_delta=92.78%; price_source=search price_confidence=0.7",
+        "ontology_category": "whiteboard",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 19,
+      "competitor_name": "OfficeMax Porcelain Whiteboard Magnetic 600 x 900mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.95,
+        "ws_name": "Boyd Visuals Porcelain Whiteboard 900 x 600mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-600mm/W2216811.html",
+        "llm_reason": "Same porcelain magnetic wall-mounted whiteboard at 600 x 900mm; reversed dimension order is the same physical size.",
+        "evidence": "LLM equivalence confidence 0.950; rule similarity 0.811 (manual_review); type=whiteboard; reason=Same porcelain magnetic wall-mounted whiteboard at 600 x 900mm; reversed dimension order is the same physical size.; match_type=equivalent; search result had no price, forced manual review; shelf comp=169.04 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 20,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 300 x 450mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": null,
+        "evidence": "Deterministic format guard rejected all candidates: litewyte a3 whiteboard 300mm x 420mm white (ontology guard: dimensions differ: 300.0x450.0mm vs 300.0x420.0mm); ws magnetic whiteboard 450mm x 600mm white (ontology guard: dimensions differ: 300.0x450.0mm vs 450.0x600.0mm); ws magnetic whiteboard 290mm x 290mm white (ontology guard: dimensions differ: 300.0x450.0mm vs 290.0x290.0mm); same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=55.53 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "incompatible",
+        "ontology_reasons": [
+          "dimensions differ: 300.0x450.0mm vs 300.0x420.0mm"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 21,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 1800 x 1200mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.6,
+        "ws_name": "boyd visuals porcelain whiteboard 1800 x 1200mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1800-x-1200mm/W2249967.html",
+        "llm_reason": "Both candidates are wall-mounted magnetic whiteboards of the same size, but their surface materials differ explicitly from the acrylic surface required.",
+        "evidence": "Ontology material alternative requires manual review: surface_material differs: acrylic vs porcelain; LLM rejected equivalence: Both candidates are wall-mounted magnetic whiteboards of the same size, but their surface materials differ explicitly from the acrylic surface required.; match_type=equivalent; shelf comp=369.14 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "alternative",
+        "ontology_reasons": [
+          "surface_material differs: acrylic vs porcelain"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 22,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 450 x 600mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.72,
+        "ws_name": "ws magnetic whiteboard 450mm x 600mm white",
+        "ws_url": "https://www.warehousestationery.co.nz/p/ws-magnetic-whiteboard-450mm-x-600mm-white/W2548807.html",
+        "llm_reason": "Same product type: magnetic wall-mounted whiteboard at 450 x 600mm, matching the promoted board's dimensions, form and magnetic property. Surface material is unspecified on the candidate, which is unknown evidence rather than a confirmed mismatch, so it is treated as a plausible equivalent.",
+        "evidence": "LLM equivalence confidence 0.720; rule similarity 0.698 (manual_review); type=magnetic wall-mounted whiteboard; reason=Same product type: magnetic wall-mounted whiteboard at 450 x 600mm, matching the promoted board's dimensions, form and magnetic property. Surface material is unspecified on the candidate, which is unknown evidence rather than a confirmed mismatch, so it is treated as a plausible equivalent.; match_type=equivalent; search result had no price, forced manual review; shelf comp=66.69 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "compatible",
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 23,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.78,
+        "ws_name": "Boyd Visuals Porcelain Whiteboard 900 x 600mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-600mm/W2216811.html",
+        "llm_reason": "Same wall-mounted magnetic whiteboard in the same physical size; surface material is unspecified rather than confirmed different.",
+        "evidence": "LLM equivalence confidence 0.780; rule similarity 0.591 (no_match); type=whiteboard; reason=Same wall-mounted magnetic whiteboard in the same physical size; surface material is unspecified rather than confirmed different.; match_type=equivalent; accessory guardrail ontology preferred explicit material alternative over unspecified-material candidate; explicit surface-material mismatch: acrylic vs porcelain; auto-match blocked; ontology material alternative: surface_material differs: acrylic vs porcelain; manual review required; ontology preferred explicit material alternative over unspecified-material candidate; search result had no price, forced manual review; shelf comp=100.14 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": "whiteboard",
+        "ontology_status": "alternative",
+        "ontology_reasons": [
+          "surface_material differs: acrylic vs porcelain"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 24,
+      "competitor_name": "OfficeMax Acrylic Whiteboard Magnetic 1200 x 900mm",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "manual_review",
+        "confidence": 0.7,
+        "ws_name": "Boyd Visuals Porcelain Whiteboard 900 x 1200mm",
+        "ws_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-1200mm/W2216812.html",
+        "llm_reason": "Same wall-mounted magnetic whiteboard size; candidate surface material is unspecified, so it is not a confirmed mismatch. The porcelain candidate is explicitly a different surface material and is not equivalent.",
+        "evidence": "LLM equivalence confidence 0.700; rule similarity 0.537 (no_match); type=whiteboard; reason=Same wall-mounted magnetic whiteboard size; candidate surface material is unspecified, so it is not a confirmed mismatch. The porcelain candidate is explicitly a different surface material and is not equivalent.; match_type=equivalent; accessory guardrail ontology preferred explicit material alternative over unspecified-material candidate; explicit surface-material mismatch: acrylic vs porcelain; auto-match blocked; ontology material alternative: surface_material differs: acrylic vs porcelain; manual review required; ontology preferred explicit material alternative over unspecified-material candidate; shelf comp=157.54 ws=469.99 delta=312.45 pct_delta=198.33%; price_source=search price_confidence=0.7",
+        "ontology_category": "whiteboard",
+        "ontology_status": "alternative",
+        "ontology_reasons": [
+          "surface_material differs: acrylic vs porcelain"
+        ],
+        "ontology_notes": []
+      }
+    },
+    {
+      "competitor_product_id": 25,
+      "competitor_name": "OfficeMax A3 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "candidate_pool_size": 8,
+      "new": {
+        "status": "no_match",
+        "confidence": 0.0,
+        "ws_name": null,
+        "ws_url": null,
+        "llm_reason": "The only candidate is a card game, a different kind of product from A3 200gsm coloured cardstock.",
+        "evidence": "LLM judge rejected all candidates as not the same kind of product: The only candidate is a card game, a different kind of product from A3 200gsm coloured cardstock.; same-type candidate rejected on format/spec; confirmed range gap; match_type=equivalent; shelf comp=33.34 ws=None delta=None pct_delta=None%; price_source=none price_confidence=0.0",
+        "ontology_category": null,
+        "ontology_status": null,
+        "ontology_reasons": [],
+        "ontology_notes": []
+      }
+    }
+  ],
+  "network_scope": "offline replay: cached sitemap and copied SQLite only; no retailer/Tavily fetches; LLM judge calls only"
+}

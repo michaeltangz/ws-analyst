@@ -128,7 +128,7 @@ class AnalysisTests(unittest.TestCase):
                 'unit_label': '$/clip', 'delta': 1, 'pct_delta': 2, 'evidence': {},
             }],
         })
-        self.assertIn('WSL prices', text)
+        self.assertIn('WSL price findings', text)
         self.assertIn('WSL dearer', text)
         self.assertNotRegex(text, r'\bWS (?:prices|dearer|cheaper|candidate)\b')
 
@@ -201,9 +201,47 @@ class AnalysisTests(unittest.TestCase):
         }
         prose = BriefProse(summary_sentences=[CitedProseText(text='Qualitative summary.', fact_ids=['PC1'])], recommendations=[CitedProseText(text='Review pricing.', fact_ids=['PG1']), CitedProseText(text='Check gaps.', fact_ids=['CG1']), CitedProseText(text='Resolve reviews.', fact_ids=['NC1'])])
         text = render_deterministic_brief(analysis, prose)
-        self.assertIn('| [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 | n/a | n/a |', text)
+        self.assertIn('| promotions page | n/a | [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 |', text)
+        self.assertIn('Was/% off columns are omitted', text)
         self.assertIn('none verified', text)
         self.assertEqual(validate_brief_format(text), [])
+
+    def test_campaign_and_product_sections_are_split_and_internal_codes_hidden(self):
+        analysis = {
+            'week_of_label': '30 November 2026 (Pacific/Auckland; run date 6 December 2026)',
+            'run_id': 42,
+            'run_started_at_nz': '2026-12-06T09:00:00+13:00',
+            'seasonal_flags': [], 'accepted': 0, 'trend_metrics': 'n/a', 'hit_score': 'n/a',
+            'excluded_navigation_tile_count': 6,
+            'promotion_pushes': [
+                {'product': 'OfficeMax Z product', 'competitor_url': 'https://example.com/z', 'sale_price': 9.0, 'promo_label': 'Promo', 'surface': 'promotions_page', 'position_index': 2, 'item_type': 'product'},
+                {'product': 'BUY 2+ (identical) and SAVE on selected Diaries, Calendars and Planners. Shop now!', 'competitor_url': 'https://example.com/diaries', 'surface': 'homepage_tile', 'position_index': 5, 'item_type': 'campaign', 'target_type': 'search_or_campaign'},
+                {'product': 'OfficeMax A product', 'competitor_url': 'https://example.com/a', 'sale_price': 8.0, 'promo_label': 'Promo', 'surface': 'promotions_page', 'position_index': 1, 'item_type': 'product'},
+            ],
+            'deepest_discounts_this_week': [], 'categories': {}, 'price_gaps': [],
+            'gaps_confirmed': [], 'gaps_possible': [], 'different_material_alternatives': [], 'needs_checking': [],
+        }
+        prose = BriefProse(summary_sentences=[CitedProseText(text='Qualitative summary.', fact_ids=['PC1'])], recommendations=[CitedProseText(text='Review pricing.', fact_ids=['PG1']), CitedProseText(text='Check gaps.', fact_ids=['CG1']), CitedProseText(text='Resolve reviews.', fact_ids=['NC1'])])
+        text = render_deterministic_brief(analysis, prose)
+        self.assertIn('### 1a. Campaigns', text)
+        self.assertIn('### 1b. Promoted products', text)
+        self.assertIn('Diaries, calendars & planners – Buy 2+ save', text)
+        self.assertNotIn('unknown cluster', text.lower())
+        self.assertNotIn('hptile', text.lower())
+        self.assertLess(text.index('OfficeMax A product'), text.index('OfficeMax Z product'))
+        self.assertIn('excluded navigation/category tiles: 6', text)
+        self.assertIn('`data/run_42/officemax/`', text)
+
+    def test_outside_range_gap_fact_cannot_support_recommendation(self):
+        facts = self.writer_facts_fixture() + [
+            {'id': 'CG1', 'type': 'confirmed_gap', 'range_scope': 'outside_our_range', 'wording_basis': 'CONFIRMED GAP outside our range'}
+        ]
+        prose, errors = validate_writer_prose_payload({
+            'summary_sentences': [self.cited('The cup range is outside our range.', 'CG1')],
+            'recommendations': [self.cited('Source these cups.', 'CG1'), self.cited('Check gaps.', 'PO1'), self.cited('Resolve rows.', 'PC1')],
+        }, facts)
+        self.assertIsNone(prose)
+        self.assertTrue(any('outside-our-range' in error for error in errors), errors)
 
     def test_unlabelled_promotion_is_not_counted_as_pushed(self):
         con = sqlite3.connect(':memory:')

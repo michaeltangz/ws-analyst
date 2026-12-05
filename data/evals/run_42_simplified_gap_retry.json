@@ -1,0 +1,65 @@
+{
+  "run_id": 42,
+  "original_possible_gap_rows": 5,
+  "rows": [
+    {
+      "competitor_product_id": 7,
+      "product": "OfficeMax Memo Cube Refill 97x97mm Full Size White",
+      "simplified_query": "memo cube 97x97mm",
+      "cache_hit": true,
+      "results_count": 5,
+      "product_results_count": 1,
+      "product_titles": [
+        "Brother PTP300BT Cube Wireless Label Maker - Warehouse Stationery"
+      ]
+    },
+    {
+      "competitor_product_id": 8,
+      "product": "OfficeMax Memo Cube Holder Complete 97x97mm Full Size Pastel Colours",
+      "simplified_query": "memo cube 97x97mm",
+      "cache_hit": true,
+      "results_count": 5,
+      "product_results_count": 1,
+      "product_titles": [
+        "Brother PTP300BT Cube Wireless Label Maker - Warehouse Stationery"
+      ]
+    },
+    {
+      "competitor_product_id": 10,
+      "product": "OfficeMax Complete Memo Cube 97x97mm Half Size Pastel Colours",
+      "simplified_query": "memo cube 97x97mm",
+      "cache_hit": true,
+      "results_count": 5,
+      "product_results_count": 1,
+      "product_titles": [
+        "Brother PTP300BT Cube Wireless Label Maker - Warehouse Stationery"
+      ]
+    },
+    {
+      "competitor_product_id": 15,
+      "product": "OfficeMax A4 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "simplified_query": "coloured card a4",
+      "cache_hit": false,
+      "results_count": 5,
+      "product_results_count": 2,
+      "product_titles": [
+        "Trophee Card 160gsm Pastels A4 100 Pack",
+        "Trophee Card 160gsm 100 Pack Linen White A4"
+      ]
+    },
+    {
+      "competitor_product_id": 25,
+      "product": "OfficeMax A3 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "simplified_query": "coloured card a3",
+      "cache_hit": false,
+      "results_count": 5,
+      "product_results_count": 1,
+      "product_titles": [
+        "Kaskad Card 225gsm Oriole Gold A3 - Warehouse Stationery"
+      ]
+    }
+  ],
+  "note": "simplified query is product type plus size/paper size, with house brand omitted; no OfficeMax pages fetched",
+  "possible_gap_survivors_after_retry_and_regenerated_analysis": 0,
+  "disposition": "Memo-cube retries returned only an unrelated label maker; card retries returned same-type but wrong-spec card. Under the deterministic same-type/spec rules all five original possible rows are confirmed gaps, so none remain possible."
+}

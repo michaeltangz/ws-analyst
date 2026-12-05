@@ -178,6 +178,11 @@ class SearchWsTests(unittest.TestCase):
         self.assertEqual(unit, 'metre')
         self.assertAlmostEqual(price, 0.1)
 
+    def test_simplified_fallback_includes_paper_size_without_house_brand(self):
+        q1, q2 = build_search_queries('OfficeMax A4 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100', 'OfficeMax')
+        self.assertNotIn('officemax', q2.lower())
+        self.assertEqual(q2, 'coloured card a4')
+
     def test_product_query_variants_are_specific_then_broad(self):
         variants = build_product_query_variants('OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'OfficeMax')
         self.assertEqual(variants[0], 'packaging tape medium duty clear 48mm 100m')

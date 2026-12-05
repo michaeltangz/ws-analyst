@@ -26,6 +26,7 @@ from .search_ws import (
     tavily_search,
 )
 from .ws_candidates import import_manual_ws_csv, select_ws_candidates_for_queries
+from .ws_product_pages import hydrate_run_match_prices
 
 
 def successful_visit_rows(con, run_id: int, retailer_id: int):
@@ -189,6 +190,8 @@ def search_and_match(
         'credits_estimated': 0.0,
         'search_products_stored': 0,
         'sitemap_candidates_considered': 0,
+        'simplified_gap_retry_products': 0,
+        'simplified_gap_retry_queries': 0,
         'errors': [],
     }
     manual = import_manual_ws_csv(con, run_id, ws_retailer_id, BASE_DIR / str(config['ws_candidates']['manual_csv_path']))
@@ -222,7 +225,8 @@ def search_and_match(
         output['sitemap_candidates_considered'] += len(sitemap_candidates)
         q1, q2 = build_search_queries(comp['name'], comp['brand'])
         queries = [q1]
-        if q2 != q1 and max_queries > 1:
+        simplified_retry_planned = q2 != q1 and max_queries > 1
+        if simplified_retry_planned:
             queries.append(q2)
         stored_urls: set[str] = set()
         stored_count = 0
@@ -262,8 +266,9 @@ def search_and_match(
                 stored_urls.add(url)
                 stored_count += 1
                 output['search_products_stored'] += 1
-            if (results or mention_results) and (has_usable_price(results, response.get('results') or []) or mention_results):
-                break
+        if simplified_retry_planned and len(queries) > 1:
+            output['simplified_gap_retry_products'] += 1
+            output['simplified_gap_retry_queries'] += 1
         candidate_map[int(comp['id'])] = list(dict.fromkeys(per_product_ids))
     output['query_log'] = query_log
     output['unique_search_products'] = len(current_search_ids)
@@ -285,5 +290,6 @@ def search_and_match(
         'per_product_candidate_counts': {str(k): len(v) for k, v in candidate_map.items()},
     }
     output['matching'] = match_summary
+    output['ws_product_page_price_hydration'] = hydrate_run_match_prices(con, run_id, ws_retailer_id, config, DATA_DIR)
     output['manual_search_price_comparison'] = compare_manual_search_prices(con, ws_retailer_id, current_search_ids)
     return output

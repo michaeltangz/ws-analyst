@@ -156,9 +156,9 @@ class OntologyTests(unittest.TestCase):
         finally:
             Path(tmp.name).unlink(missing_ok=True)
 
-    def run_whiteboard_case(self, candidates, payload):
+    def run_whiteboard_case(self, candidates, payload, comp_name='OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm'):
         tmp, con, ids, comp_id, ws_ids, config, env, run_id = self.setup_match(
-            'OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm', candidates
+            comp_name, candidates
         )
         try:
             with patch('ws_analyst.llm_judge.run_structured_agent', side_effect=fake_agent_factory(payload(ws_ids))):
@@ -188,6 +188,41 @@ class OntologyTests(unittest.TestCase):
         self.assertEqual(row['ws_product_id'], row['ws_ids'][0])
         self.assertIn('ontology material alternative', row['evidence'])
         self.assertEqual(row['ontology_status'], 'alternative')
+
+
+    def test_run42_acrylic_900x600_porcelain_candidate_never_auto_matches(self):
+        porcelain_name = 'Boyd Visuals Porcelain Whiteboard 900 x 600mm'
+        row = self.run_whiteboard_case(
+            [porcelain_name],
+            lambda ids: {
+                'best_candidate_id': ids[0], 'is_equivalent': True, 'product_type': 'whiteboard',
+                'key_differences': {'material': 'unspecified'}, 'confidence': 0.85,
+                'reason': 'surface material unspecified, treated as equivalent',
+            },
+            comp_name='OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm',
+        )
+        self.assertEqual(row['status'], 'manual_review')
+        self.assertEqual(row['confidence'], 0.85)
+        self.assertEqual(row['ontology_status'], 'alternative')
+        self.assertEqual(row['ontology_material_alternative'], 1)
+        self.assertIn('explicit surface-material mismatch: acrylic vs porcelain', row['evidence'])
+
+    def test_run42_acrylic_1200x900_porcelain_candidate_never_auto_matches(self):
+        porcelain_name = 'Boyd Visuals Porcelain Whiteboard 900 x 1200mm'
+        row = self.run_whiteboard_case(
+            [porcelain_name],
+            lambda ids: {
+                'best_candidate_id': ids[0], 'is_equivalent': True, 'product_type': 'whiteboard',
+                'key_differences': {'material': 'unspecified'}, 'confidence': 0.80,
+                'reason': 'surface material unspecified, treated as equivalent',
+            },
+            comp_name='OfficeMax Acrylic Whiteboard Magnetic 1200 x 900mm',
+        )
+        self.assertEqual(row['status'], 'manual_review')
+        self.assertEqual(row['confidence'], 0.80)
+        self.assertEqual(row['ontology_status'], 'alternative')
+        self.assertEqual(row['ontology_material_alternative'], 1)
+        self.assertIn('explicit surface-material mismatch: acrylic vs porcelain', row['evidence'])
 
     def test_llm_rejection_falls_back_to_material_alternative_manual_review(self):
         porcelain_name = 'Boyd Visuals Porcelain Whiteboard 900 x 600mm'

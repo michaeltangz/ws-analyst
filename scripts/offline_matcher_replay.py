@@ -15,11 +15,11 @@ from ws_analyst.search_ws import build_product_query_variants, load_cached_sitem
 from ws_analyst.ws_candidates import select_ws_candidates_for_queries
 
 
-def replay(pass_number: int) -> dict:
+def replay(pass_number: int, db_path: str | None = None) -> dict:
     config = load_config()
     env = load_environment()
     replay_db = Path(f'/tmp/ws_m5_offline_replay_pass{pass_number}.sqlite')
-    shutil.copyfile(DB_PATH, replay_db)
+    shutil.copyfile(Path(db_path) if db_path else DB_PATH, replay_db)
     con = connect(replay_db)
     init_db(con)
     retailer_ids = upsert_retailers(con, config['retailers'])
@@ -111,8 +111,9 @@ def replay(pass_number: int) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description='Offline 25-row matcher replay using cached WS sitemap data')
     parser.add_argument('--pass-number', type=int, required=True)
+    parser.add_argument('--db-path', default=None, help='optional saved SQLite snapshot to copy before replay')
     args = parser.parse_args()
-    replay(args.pass_number)
+    replay(args.pass_number, args.db_path)
     return 0
 
 

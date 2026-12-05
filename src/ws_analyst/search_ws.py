@@ -86,7 +86,11 @@ def build_search_queries(name: str, brand: str | None) -> tuple[str, str]:
         # the core noun first and use only size/pack constraints; materials such
         # as acrylic/porcelain belong in the specific query after the noun, not
         # as standalone search anchors.
-        fallback_spec = measurements or (terms['packs'][0] if terms['packs'] else '')
+        paper_sizes = list(dict.fromkeys(x.lower() for x in re.findall(r'\ba\d\b', name, flags=re.I)))
+        fallback_parts = paper_sizes + terms['measurements']
+        if not fallback_parts and terms['packs']:
+            fallback_parts = [terms['packs'][0]]
+        fallback_spec = ' '.join(fallback_parts)
         query2 = ' '.join(part for part in [core, fallback_spec] if part)
     else:
         query2 = ' '.join(part for part in [type_short or type_long, measurements] if part)

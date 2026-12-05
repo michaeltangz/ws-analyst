@@ -87,6 +87,24 @@ def signed_mean(values: list[float]) -> float | None:
     return round(sum(values) / len(values), 4) if values else None
 
 
+def range_scope_for_product(product: str | None) -> str:
+    """Whether a gap is inside WSL's stationery/office/school/art/packaging scope."""
+    text = normalize_text(product)
+    outside_terms = (
+        'paper cup', 'hot cup', 'disposable cup', 'cafe', 'catering', 'first aid', 'safety',
+        'furniture', 'chair', 'desk', 'technology', 'laptop', 'computer', 'monitor', 'printer',
+        'cleaning', 'hygiene', 'hand towel', 'soap', 'wine', 'beer', 'ham',
+    )
+    if any(term in text for term in outside_terms):
+        return 'outside_our_range'
+    return 'in_scope'
+
+
+def with_range_scope(product: str | None, item: dict[str, Any]) -> dict[str, Any]:
+    item['range_scope'] = range_scope_for_product(product)
+    return item
+
+
 def material_only_alternative(product_type: str | None, reason: str | None) -> bool:
     text = normalize_text(f'{product_type or ""} {reason or ""}')
     return 'acrylic' in text and 'glass' in text and ('material' in text or 'construction' in text)
@@ -94,6 +112,8 @@ def material_only_alternative(product_type: str | None, reason: str | None) -> b
 
 def manual_review_reason(evidence: str | None, confidence: float | None = None, llm_reason: str | None = None) -> str:
     text = evidence or ''
+    if 'search result had no price' in text and 'product-page JSON-LD price refreshed at ' in text:
+        return 'Manual review was triggered because the search snippet had no usable WSL price; a product-page JSON-LD price is now stored, but the row remains manual_review pending review; this was not caused by the close-second rule.'
     if 'search result had no price' in text:
         return 'Manual review because the search result had no usable WSL price; this was not caused by the close-second rule.'
     if 'close second candidate' in text:
@@ -122,16 +142,50 @@ def run_metadata(con: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     }
 
 
-def merged_promotion_pushes(con: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def promotion_target_type(evidence_text: str | None) -> str | None:
+    match = re.search(r'target_type=([^;]+)', evidence_text or '')
+    return match.group(1).strip() if match else None
+
+
+def is_navigation_or_category_tile(row: sqlite3.Row) -> bool:
+    """Homepage tiles that navigate to a category or the promotions index are not pushed offers."""
+    if (row['surface'] or '') != 'homepage_tile':
+        return False
+    text = normalize_text(f"{row['promo_text'] or ''} {row['evidence_text'] or ''} {row['product_name'] or ''}")
+    if 'dt hpcategory' in text or 'dt-hpcategory' in (row['promo_text'] or '').lower():
+        return True
+    return promotion_target_type(row['evidence_text']) == 'promotions_page'
+
+
+def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    where = 'WHERE run_id=?' if run_id is not None else ''
+    params = (run_id,) if run_id is not None else ()
     rows = list(con.execute(
-        'SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,promo_text,promo_label FROM promotions ORDER BY run_id,id'
+        '''SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,
+                   promo_text,promo_label,surface,position_index,evidence_text
+            FROM promotions ''' + where + ''' ORDER BY run_id,id''',
+        params,
     ))
     merged: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if is_navigation_or_category_tile(row):
+            continue
         key = normalize_text(row['product_name'])
         if not key:
             continue
-        item = merged.setdefault(key, {'product': row['product_name'], 'regular_price': None, 'sale_price': None, 'discount_percent': None, 'discount_text': None, 'promo_text': None, 'promo_label': None, 'competitor_url': None, 'latest_promotion_run_id': None})
+        surface = row['surface'] or 'promotions_page'
+        item_type = 'campaign' if surface.startswith('homepage_') else 'product'
+        # Campaign placements are push evidence even though they do not carry product prices.
+        if item_type == 'product' and not row['promo_label']:
+            continue
+        merge_key = key if item_type == 'product' else f'{surface}:{row["position_index"] or 0}:{key}'
+        item = merged.setdefault(merge_key, {
+            'product': row['product_name'], 'regular_price': None, 'sale_price': None,
+            'discount_percent': None, 'discount_text': None, 'promo_text': None, 'promo_label': None,
+            'competitor_url': None, 'latest_promotion_run_id': None, 'surface': surface,
+            'position_index': row['position_index'], 'item_type': item_type,
+            'target_type': promotion_target_type(row['evidence_text']),
+        })
         item['latest_promotion_run_id'] = int(row['run_id'])
         if row['product_url']:
             item['competitor_url'] = row['product_url']
@@ -147,13 +201,11 @@ def merged_promotion_pushes(con: sqlite3.Connection) -> tuple[list[dict[str, Any
             item['promo_text'] = row['promo_text']
         if row['promo_label']:
             item['promo_label'] = row['promo_label']
-    merged = {key: value for key, value in merged.items() if value.get('promo_label')}
     pushes = []
     for item in merged.values():
         if item['discount_percent'] is None and item['regular_price'] and item['sale_price'] is not None:
             item['discount_percent'] = round((item['regular_price'] - item['sale_price']) / item['regular_price'] * 100, 1)
         pushes.append(item)
-    pushes.sort(key=lambda x: x['product'] or '')
     deepest = sorted(
         [x for x in pushes if x.get('discount_percent') is not None],
         key=lambda x: x['discount_percent'], reverse=True,
@@ -174,7 +226,11 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
     meta = run_metadata(con, run_id)
     run_day = datetime.fromisoformat(meta['run_date_nz']).date()
     flags = seasonal(run_day)
-    pushes, deepest = merged_promotion_pushes(con)
+    pushes, deepest = merged_promotion_pushes(con, run_id)
+    homepage_tile_rows = list(con.execute(
+        "SELECT * FROM promotions WHERE run_id=? AND surface='homepage_tile'", (run_id,)
+    ))
+    excluded_navigation_tile_count = sum(1 for row in homepage_tile_rows if is_navigation_or_category_tile(row))
     out: dict[str, Any] = {
         **meta,
         'prepared_by': PREPARED_BY,
@@ -185,6 +241,8 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
         'gaps_possible': [],
         'different_material_alternatives': [],
         'price_gaps': [],
+        'accepted_without_product_page_price': 0,
+        'excluded_navigation_tile_count': excluded_navigation_tile_count,
         'categories': {},
         'pushed_item_count': len(pushes),
         'promotion_pushes': pushes,
@@ -195,7 +253,21 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
     for r in rows:
         ev = {'competitor_url': r['curl'], 'ws_url': r['wurl'], 'screenshot': 'unavailable — search evidence', 'llm_response': r['llm_response_path']}
         category = normalize_category(r['llm_product_type'], r['cn'])
-        if r['status'] == 'manual_review':
+        if r['status'] == 'manual_review' and r['ontology_material_alternative']:
+            try:
+                ontology_reasons = json.loads(r['ontology_reasons_json'] or '[]')
+            except Exception:
+                ontology_reasons = []
+            material_reason = '; '.join(ontology_reasons) or 'explicit surface material differs'
+            gap = with_range_scope(r['cn'], {
+                'product': r['cn'], 'candidate': r['wn'], 'type': r['llm_product_type'] or r['ontology_category'],
+                'reason': f'different surface material requires manual review: {material_reason}',
+                'label': 'different-material alternative', 'evidence': ev,
+            })
+            out['different_material_alternatives'].append(gap)
+            if persist:
+                add_find(con, run_id, r['competitor_product_id'], r['ws_product_id'], 'different_material_alternative', 'low', r['cn'], gap, ev)
+        elif r['status'] == 'manual_review':
             second_candidates = []
             for candidate_id in re.findall(r'candidate\s+(\d+)', r['llm_reason'] or '', flags=re.I):
                 if r['ws_product_id'] is not None and int(candidate_id) == int(r['ws_product_id']):
@@ -212,6 +284,9 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
             out['needs_checking'].append(item)
         if r['status'] == 'auto_matched':
             out['accepted'] += 1
+            if r['price_source'] != 'jsonld':
+                out['accepted_without_product_page_price'] += 1
+                continue
             basis = 'unit' if r['unit_type'] and r['unit_price_delta'] is not None else 'shelf'
             delta = r['unit_price_delta'] if basis == 'unit' else r['shelf_price_delta']
             pct = None
@@ -240,29 +315,33 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
                 if pct is not None:
                     group['pct_deltas'].append(float(pct))
         elif r['status'] == 'no_match':
+            evidence_text = r['evidence'] or ''
+            deterministic_confirmed_gap = 'confirmed range gap' in evidence_text or 'same-type candidate rejected' in evidence_text
             if material_only_alternative(r['llm_product_type'], r['llm_reason']):
-                gap = {'product': r['cn'], 'type': r['llm_product_type'], 'reason': r['llm_reason'], 'label': 'different-material alternative', 'evidence': ev}
+                gap = with_range_scope(r['cn'], {'product': r['cn'], 'type': r['llm_product_type'], 'reason': r['llm_reason'], 'label': 'different-material alternative', 'evidence': ev})
                 out['different_material_alternatives'].append(gap)
                 if persist:
                     add_find(con, run_id, r['competitor_product_id'], None, 'different_material_alternative', 'low', r['cn'], gap, ev)
-            elif r['llm_is_equivalent'] == 0 and r['llm_reason']:
-                unrelated_search = 'search returned unrelated items' in (r['evidence'] or '')
+            elif (r['llm_is_equivalent'] == 0 and r['llm_reason']) or deterministic_confirmed_gap:
+                unrelated_search = 'search returned unrelated items' in evidence_text and not deterministic_confirmed_gap
                 if unrelated_search:
                     reason = 'search returned unrelated items: ' + (r['llm_reason'] or '')
-                    gap = {'product': r['cn'], 'reason': reason, 'evidence': ev}
+                    gap = with_range_scope(r['cn'], {'product': r['cn'], 'reason': reason, 'evidence': ev})
                     out['gaps_possible'].append(gap)
                     if persist:
                         add_find(con, run_id, r['competitor_product_id'], None, 'possible_assortment_gap', 'low', r['cn'], gap, ev)
                 else:
-                    gap = {'product': r['cn'], 'type': r['llm_product_type'], 'reason': r['llm_reason'], 'evidence': ev}
+                    reason = r['llm_reason'] or evidence_text.split('; match_type=', 1)[0]
+                    gap = with_range_scope(r['cn'], {'product': r['cn'], 'type': r['llm_product_type'] or r['ontology_category'], 'reason': reason, 'evidence': ev})
                     out['gaps_confirmed'].append(gap)
                     if persist:
                         add_find(con, run_id, r['competitor_product_id'], None, 'confirmed_assortment_gap', 'medium', r['cn'], gap, ev)
             elif not r['llm_product_type']:
-                gap = {'product': r['cn'], 'reason': 'search found nothing', 'evidence': ev}
+                gap = with_range_scope(r['cn'], {'product': r['cn'], 'reason': 'search found nothing after simplified product-type/size retrieval retry', 'evidence': ev})
                 out['gaps_possible'].append(gap)
                 if persist:
                     add_find(con, run_id, r['competitor_product_id'], None, 'possible_assortment_gap', 'low', r['cn'], gap, ev)
+
 
     # Limited promotion/hit-score observations: one normalized product observation per extraction run.
     promo_rows = con.execute('SELECT run_id,product_name,product_url,source_page_url FROM promotions').fetchall()
@@ -305,8 +384,28 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
     return out
 
 
+def campaign_display_name(text: str | None) -> str:
+    raw = re.sub(r'\s+', ' ', (text or '').strip())
+    normalized = normalize_text(raw)
+    if 'diaries' in normalized and 'calendars' in normalized and 'planners' in normalized and 'buy 2' in normalized:
+        return 'Diaries, calendars & planners – Buy 2+ save'
+    if 'livi' in normalized and 'hand towels' in normalized:
+        return 'Livi hand towels – Save 20%'
+    if 'wrapping' in normalized or 'void fills' in normalized or 'gift packaging' in normalized:
+        return 'Wrapping & packaging specials'
+    if normalized.startswith('gifting made easy'):
+        return 'Gifting made easy'
+    raw = re.sub(r'\s*shop now!??\s*$', '', raw, flags=re.I).strip(' -–—')
+    return raw or 'Homepage campaign'
+
+
 def push_cluster_name(product: str) -> str:
     text = normalize_text(product)
+    campaign_name = campaign_display_name(product)
+    if campaign_name != product:
+        return campaign_name
+    if 'diaries' in text and 'calendars' in text and 'planners' in text:
+        return 'Diaries, calendars & planners – Buy 2+ save'
     if 'whiteboard' in text:
         return 'whiteboards'
     if 'memo cube' in text:
@@ -319,13 +418,16 @@ def push_cluster_name(product: str) -> str:
         return 'paper cups'
     if 'first aid kit' in text:
         return 'first aid kits'
-    if 'year planner' in text:
+    if 'year planner' in text or ('diaries' in text and 'planners' in text):
         return 'year planners'
     if 'packaging tape' in text:
         return 'packaging tape'
     if 'shorthand notebook' in text:
         return 'shorthand notebooks'
-    return normalize_category(None, product)
+    category = normalize_category(None, product)
+    if category != 'unknown':
+        return category
+    return campaign_display_name(product)
 
 
 def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
@@ -358,16 +460,19 @@ def writer_facts(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     for index, item in enumerate(analysis.get('gaps_confirmed', []), 1):
         facts.append({
             'id': f'CG{index}', 'type': 'confirmed_gap', 'product': item.get('product'),
+            'range_scope': item.get('range_scope'),
             'wording_basis': f'CONFIRMED GAP: {item.get("product")}. Reason: {item.get("reason")}',
         })
     for index, item in enumerate(analysis.get('gaps_possible', []), 1):
         facts.append({
             'id': f'PO{index}', 'type': 'possible_gap', 'product': item.get('product'),
+            'range_scope': item.get('range_scope'),
             'wording_basis': f'POSSIBLE GAP — NOT CONFIRMED: {item.get("product")}. Reason: {item.get("reason")}',
         })
     for index, item in enumerate(analysis.get('different_material_alternatives', []), 1):
         facts.append({
             'id': f'MA{index}', 'type': 'material_alt', 'product': item.get('product'),
+            'range_scope': item.get('range_scope'),
             'wording_basis': f'DIFFERENT-MATERIAL ALTERNATIVE, not a confirmed gap: {item.get("product")}. Reason: {item.get("reason")}',
         })
     for index, item in enumerate(analysis.get('needs_checking', []), 1):
@@ -591,24 +696,73 @@ def validate_writer_prose_payload(payload: dict[str, Any], facts: list[dict[str,
         if re.match(r'^\s*(?:\d+[.)]|[-*])\s+', rec.text):
             errors.append('recommendations must be unnumbered strings; numbering is deterministic')
             break
+    facts_by_id = {str(f.get('id')): f for f in facts}
+    for rec in prose.recommendations:
+        outside = [fid for fid in rec.fact_ids if facts_by_id.get(str(fid), {}).get('range_scope') == 'outside_our_range']
+        if outside:
+            errors.append('recommendations must not propose action for outside-our-range gaps: ' + ', '.join(outside))
     errors.extend(possible_gap_confusion_errors(prose, facts))
     errors.extend(price_direction_confusion_errors(prose, facts))
     return (None if errors else prose), errors
 
-def render_promotions_table(pushes: list[dict[str, Any]]) -> str:
+def surface_label(surface: str | None) -> str:
+    return {
+        'homepage_hero': 'homepage hero',
+        'homepage_tile': 'homepage tile',
+        'promotions_page': 'promotions page',
+        'category_promo': 'category promo',
+    }.get(surface or '', surface or 'promotions page')
+
+
+def placement_sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    order = {'homepage_hero': 0, 'homepage_tile': 1, 'promotions_page': 2, 'category_promo': 3}
+    return sorted(items, key=lambda x: (order.get(x.get('surface') or '', 9), x.get('position_index') or 999, x.get('product') or ''))
+
+
+def render_campaigns_table(campaigns: list[dict[str, Any]]) -> str:
+    if not campaigns:
+        return '- None captured.'
     lines = [
-        '| Product | Promotion evidence | Current price incl. GST | Was price incl. GST | Verified % off |',
-        '|---|---|---:|---:|---:|',
+        '| Surface | Position | Campaign | Target |',
+        '|---|---:|---|---|',
     ]
-    for item in pushes:
-        product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
-        label = item.get('promo_label') or 'unlabelled promotion'
-        lines.append(
-            f"| {product} | {label} | {money(item.get('sale_price'))} | {money(item.get('regular_price'))} | "
-            + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%")
-            + ' |'
-        )
+    for item in placement_sorted(campaigns):
+        name = campaign_display_name(item.get('product'))
+        campaign = md_link(name, item.get('competitor_url'))
+        target = item.get('target_type') or 'campaign'
+        lines.append(f"| {surface_label(item.get('surface'))} | {item.get('position_index') or 'n/a'} | {campaign} | {target} |")
     return '\n'.join(lines)
+
+
+def render_promotions_table(products: list[dict[str, Any]]) -> str:
+    if not products:
+        return '- None captured.'
+    products = placement_sorted(products)
+    verified_discounts = any(item.get('discount_percent') is not None or item.get('regular_price') is not None for item in products)
+    if verified_discounts:
+        lines = [
+            '| Surface | Position | Product | Promotion evidence | Current price incl. GST | Was price incl. GST | Verified % off |',
+            '|---|---:|---|---|---:|---:|---:|',
+        ]
+    else:
+        lines = [
+            '| Surface | Position | Product | Promotion evidence | Current price incl. GST |',
+            '|---|---:|---|---|---:|',
+        ]
+    for item in products:
+        product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
+        label = item.get('promo_label') or item.get('promo_text') or 'promoted placement'
+        prefix = f"| {surface_label(item.get('surface'))} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money(item.get('sale_price'))} |"
+        if verified_discounts:
+            prefix += f" {money(item.get('regular_price'))} | " + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%") + ' |'
+        lines.append(prefix)
+    return '\n'.join(lines)
+
+
+def discount_columns_note(products: list[dict[str, Any]]) -> str:
+    if any(item.get('discount_percent') is not None or item.get('regular_price') is not None for item in products):
+        return ''
+    return 'No verified was/now price or explicit percentage discount is available, so Was/% off columns are omitted.'
 
 
 def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
@@ -622,7 +776,7 @@ def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
 
 
 def render_price_gap_section(analysis: dict[str, Any]) -> str:
-    lines = ['Accepted matches only. WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
+    lines = ['Accepted matches only. WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
     for category, groups in analysis.get('categories', {}).items():
         for unit, group in groups.items():
             lines.append(
@@ -649,7 +803,8 @@ def render_gap_items(items: list[dict[str, Any]]) -> str:
     for item in items:
         ev = item.get('evidence', {})
         reason = item.get('reason') or item.get('label') or 'no accepted equivalent'
-        lines.append(f"- {md_link(item['product'], ev.get('competitor_url'))} — {reason}")
+        suffix = ' — outside our range' if item.get('range_scope') == 'outside_our_range' else ''
+        lines.append(f"- {md_link(item['product'], ev.get('competitor_url'))} — {reason}{suffix}")
     return '\n'.join(lines)
 
 
@@ -678,7 +833,10 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
     for index, rec in enumerate(prose.recommendations, 1):
         rec_lines.append(f'{index}. **Manager suggestion —** {rec.text.strip()}')
     pushes = analysis.get('promotion_pushes', [])
-    verified_discount_count = sum(1 for x in pushes if x.get('discount_percent') is not None)
+    campaigns = [x for x in pushes if x.get('item_type') == 'campaign']
+    promoted_products = [x for x in pushes if x.get('item_type') != 'campaign']
+    excluded_navigation_tiles = int(analysis.get('excluded_navigation_tile_count') or 0)
+    verified_discount_count = sum(1 for x in promoted_products if x.get('discount_percent') is not None)
     evidence_llm_paths = sorted({(x.get('evidence') or {}).get('llm_response') for x in analysis.get('price_gaps', []) + analysis.get('needs_checking', []) if (x.get('evidence') or {}).get('llm_response')})
     return f'''# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax
 
@@ -689,9 +847,15 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
 
 {' '.join(x.text.strip() for x in prose.summary_sentences)}
 
-All prices in this section are GST-inclusive. Promotional ribbons are evidence of promoted items, but a percentage discount is recorded only when explicit was/now evidence exists. GST-inclusive and GST-exclusive representations of the same selling price are not discounts.
+All prices in this section are GST-inclusive. Promotional ribbons are evidence of promoted items, but a percentage discount is recorded only when explicit was/now evidence exists. GST-inclusive and GST-exclusive representations of the same selling price are not discounts. {discount_columns_note(promoted_products)}
 
-{render_promotions_table(pushes)}
+### 1a. Campaigns
+
+{render_campaigns_table(campaigns)}
+
+### 1b. Promoted products
+
+{render_promotions_table(promoted_products)}
 
 {render_deepest_discounts(analysis.get('deepest_discounts_this_week', []))}
 
@@ -726,11 +890,11 @@ These rows are manual_review and are not accepted findings.
 ## 6. Evidence appendix
 
 - Run ID: {analysis['run_id']}; run started: {analysis['run_started_at_nz']}; seasonal flags: {', '.join(analysis.get('seasonal_flags') or []) or 'none'}.
-- Pushed items: {len(pushes)}; verified percentage discounts: {verified_discount_count}.
-- Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}.
+- Pushed placements: {len(pushes)} ({len(promoted_products)} promoted products, {len(campaigns)} homepage campaign placements); excluded navigation/category tiles: {excluded_navigation_tiles}; verified percentage discounts: {verified_discount_count}.
+- Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}; outside-our-range gaps are labelled but carry no stocking recommendation.
 - Trend metrics: {analysis.get('trend_metrics')}. Hit score: {analysis.get('hit_score')}.
-- WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.
-- Screenshots: unavailable — search evidence for WSL matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_5/officemax/` for pushed items.
+- WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Accepted matches without product-page price evidence: {analysis.get("accepted_without_product_page_price", 0)}.
+- Screenshots: unavailable — search evidence for WSL matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_{analysis['run_id']}/officemax/` for pushed items.
 - LLM judge artifacts: {', '.join(f'`{x}`' for x in evidence_llm_paths) if evidence_llm_paths else 'n/a'}.
 '''
 
@@ -761,6 +925,7 @@ Rules:
 - Use only claims explicitly supported by the cited fact wording_basis. No environmental/FSC, range-width, consistency, trend, magnitude, or ranking claim unless that exact claim is in a cited wording_basis.
 - CONFIRMED GAP and POSSIBLE GAP are different labels. Never call, imply, or group a possible_gap as confirmed. Possible gaps are unverified/search-unresolved.
 - needs_checking rows are not accepted matches or confirmed findings.
+- Gap recommendations may be made only for stationery, office, school, art, or packaging categories. Facts marked outside_our_range may be mentioned as outside our range, but must not receive a sourcing/stocking recommendation.
 - The surrounding tables, prices, percentages, counts and evidence links are rendered deterministically elsewhere. Do not include tables, dollar amounts, percentages, numeric counts, dates, or numeric metrics.
 - Keep prose short and factual; do not editorialize.
 {correction}
@@ -791,7 +956,7 @@ def build_evidence_manifest(analysis: dict[str, Any]) -> dict[str, Any]:
         'run_id': analysis.get('run_id'),
         'week_of_label': analysis.get('week_of_label'),
         'evidence_policy': [
-            'WSL prices come from search snippets and may be out of date until hand-checked CSV accuracy exists.',
+            'WSL price findings use product-page JSON-LD prices fetched for the run; search-snippet prices are excluded from findings.',
             'Tax-inclusive versus tax-exclusive representations are not discounts.',
             'Promotional ribbons establish pushed items, but percentage discounts require explicit was/now evidence.',
             'Trend metrics are unavailable because independent weekly history is insufficient.',
@@ -1009,14 +1174,22 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
     if not re.search(r'^\*?\*?Prepared by:\*?\*?\s*' + re.escape(PREPARED_BY) + r'\s*$', text, re.M):
         errors.append('prepared_by missing or incorrect')
     first = text.split('## 1. What competitors are pushing', 1)[-1].split('## 2.', 1)[0]
-    missing_pushes = [x['product'] for x in analysis.get('promotion_pushes', []) if x.get('product') and x['product'] not in first]
+    def push_display_names(item: dict[str, Any]) -> list[str]:
+        product = item.get('product') or ''
+        return list(dict.fromkeys(x for x in (product, campaign_display_name(product)) if x))
+
+    missing_pushes = [
+        x['product'] for x in analysis.get('promotion_pushes', [])
+        if x.get('product') and not any(name in first for name in push_display_names(x))
+    ]
     if missing_pushes:
         errors.append(f'missing pushed items: {len(missing_pushes)}')
     for item in analysis.get('promotion_pushes', []):
         product = item.get('product')
-        if not product or product not in first:
+        names = push_display_names(item)
+        if not product or not any(name in first for name in names):
             continue
-        line = next((ln for ln in first.splitlines() if product in ln), '')
+        line = next((ln for ln in first.splitlines() if any(name in ln for name in names)), '')
         required_values = []
         if item.get('regular_price') is not None:
             required_values.append(('regular', f"${item['regular_price']:.2f}"))

@@ -531,12 +531,35 @@ def ontology_details(comparison: Any) -> dict[str, Any]:
     }
 
 
+def material_aware_comparison(
+    competitor_name: str | None,
+    candidate_name: str | None,
+    catalog_names: list[str],
+) -> Any:
+    """Ontology comparison with a deterministic explicit-material override.
+
+    The LLM occasionally misses a material that is explicit in the candidate
+    name. When both sides state different surface materials for the same kind
+    of product, classify the row as a reviewable material alternative even if
+    ontology attribute parsing or the judge would otherwise treat it as unknown.
+    Strict incompatibilities still dominate the alternative classification.
+    """
+    comparison = compare_products(competitor_name, candidate_name, catalog_names)
+    mismatch = surface_material_incompatibility(competitor_name, candidate_name)
+    if mismatch and comparison.status == 'unknown':
+        comparison.status = 'alternative'
+        reason = 'surface_material differs: ' + mismatch
+        if reason not in comparison.reasons and not any(r.startswith('surface_material differs:') for r in comparison.reasons):
+            comparison.reasons.append(reason)
+    return comparison
+
+
 def first_material_alternative(
     comp: sqlite3.Row,
     scored_rows: list[tuple[sqlite3.Row, float]],
     catalog_names: list[str],
 ) -> tuple[sqlite3.Row, Any] | None:
-    comparisons = [(row, compare_products(comp['name'], row['name'], catalog_names)) for row, _score in scored_rows]
+    comparisons = [(row, material_aware_comparison(comp['name'], row['name'], catalog_names)) for row, _score in scored_rows]
     competitor_material = next(
         (comparison.competitor_attributes.get('surface_material') for _row, comparison in comparisons if comparison.category == 'whiteboard'),
         None,
@@ -856,7 +879,7 @@ def run_matching(
         from .llm_judge import accessory_guardrail_reason
         confidence = float(result.confidence)
         selected_material_mismatch = surface_material_incompatibility(comp['name'], selected['name'])
-        selected_ontology_comparison = compare_products(comp['name'], selected['name'], catalog_names)
+        selected_ontology_comparison = material_aware_comparison(comp['name'], selected['name'], catalog_names)
         selected, selected_ontology_comparison, ontology_alternative_override = prefer_explicit_material_alternative(
             comp, selected, selected_ontology_comparison, compatible_scored, catalog_names
         )
@@ -913,7 +936,7 @@ def run_matching(
         details = add_rule_details(match_details(comp, selected, 'equivalent'), rule)
         details.update(llm_common)
         details.update(ontology_details(selected_ontology_comparison))
-        if selected_ontology_comparison.status == 'alternative':
+        if selected_ontology_comparison.status == 'alternative' or selected_material_mismatch:
             details['ontology_material_alternative'] = 1
             summary['ontology_alternatives'] += 1
         evidence = (
