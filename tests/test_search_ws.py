@@ -17,6 +17,7 @@ from ws_analyst.search_ws import (
     is_ws_product_url,
     parse_snippet_price,
     store_search_result,
+    supplemental_price_from_results,
     store_sitemap_candidate,
     extract_sitemap_price_mentions,
 )
@@ -67,6 +68,107 @@ class SearchWsTests(unittest.TestCase):
         self.assertTrue(is_ws_product_url('https://www.warehousestationery.co.nz/p/foo/W123.html'))
         self.assertFalse(is_ws_product_url('https://www.warehousestationery.co.nz/c/deals'))
         self.assertFalse(is_ws_product_url('https://example.com/p/foo/W123.html'))
+
+    def test_supplemental_price_rejects_multipack_prefix_match(self):
+        title = 'WS Packaging Tape Tan 48mm X 100m - Warehouse Stationery'
+        for suffix in ('6 Pack', 'Pack of 6', 'Box of 6'):
+            result = {
+                'url': 'https://www.warehousestationery.co.nz/search?q=tapo',
+                'title': 'Search Results | Warehouse Stationery',
+                'content': f'Brother Label Maker Pink\nWS Packaging Tape Tan 48mm X 100m {suffix}\n\n$20.99\nDymo Tape',
+            }
+            parsed = supplemental_price_from_results(title, [result])
+            self.assertIsNone(parsed['price'], suffix)
+
+    def test_supplemental_price_accepts_exact_single_product_match(self):
+        title = 'WS Packaging Tape Tan 48mm X 100m - Warehouse Stationery'
+        result = {
+            'url': 'https://www.warehousestationery.co.nz/c/office-products/postage-packaging',
+            'title': 'Packing Tape | Warehouse Stationery',
+            'content': 'WS Packaging Tape Tan 48mm X 100m.\n\n$6.49\nWS Packaging Tape Tan 48mm X 100m',
+        }
+        parsed = supplemental_price_from_results(title, [result])
+        self.assertEqual(parsed['price'], 6.49)
+        self.assertEqual(parsed['supplemental_url'], result['url'])
+
+    def test_supplemental_price_does_not_overwrite_existing_current_price(self):
+        tmp = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)
+        tmp.close()
+        try:
+            con = connect(Path(tmp.name)); init_db(con)
+            ids = upsert_retailers(con, {
+                'officemax': {'name': 'OfficeMax', 'website': 'https://comp.example', 'is_us': False},
+                'warehousestationery': {'name': 'Warehouse Stationery', 'website': 'https://ws.example', 'is_us': True},
+            })
+            comp_id = upsert_product(con, ids['officemax'], {
+                'product_url': 'https://comp.example/tan-tape', 'name': 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Tan',
+                'brand': 'OFFICEMAX', 'source': 'jsonld'
+            })
+            url = 'https://www.warehousestationery.co.nz/p/ws-packaging-tape-tan-48mm-x-100m/W2892254.html'
+            existing_id = upsert_product(con, ids['warehousestationery'], {
+                'product_url': url, 'name': 'WS Packaging Tape Tan 48mm X 100m', 'brand': 'WS',
+                'price': 6.49, 'source': 'search'
+            })
+            run_id = create_run(con, notes='test')
+            comp = con.execute('select * from products where id=?', (comp_id,)).fetchone()
+            product_result = {
+                'title': 'WS Packaging Tape Tan 48mm X 100m - Warehouse Stationery',
+                'url': url,
+                'content': 'In stock. Free Delivery on orders over $85',
+                'score': 0.9,
+                '_rank': 1,
+            }
+            category_result = {
+                'title': 'Packing Tape | Warehouse Stationery',
+                'url': 'https://www.warehousestationery.co.nz/c/office-products/postage-packaging',
+                'content': 'WS Packaging Tape Tan 48mm X 100m.\n\n$7.49\nWS Packaging Tape Tan 48mm X 100m',
+                'score': 0.5,
+                '_rank': 99,
+            }
+            product_id = store_search_result(
+                con, run_id, ids['warehousestationery'], comp,
+                'packaging tape tan 48mm 100m', 1, product_result, [product_result, category_result]
+            )
+            self.assertEqual(product_id, existing_id)
+            row = con.execute('select * from products where id=?', (product_id,)).fetchone()
+            self.assertEqual(row['price'], 6.49)
+            metadata = json.loads(row['source_metadata_json'])
+            self.assertTrue(metadata['price_overwrite_guarded'])
+            self.assertEqual(metadata['guarded_supplemental_price'], 7.49)
+            observations = [r['price_incl_gst'] for r in con.execute('select * from price_observations where product_id=?', (product_id,))]
+            self.assertEqual(observations, [7.49])
+
+            ambiguous_result = dict(product_result, content='Prices $8.49 and $9.49')
+            store_search_result(
+                con, run_id, ids['warehousestationery'], comp,
+                'packaging tape tan 48mm 100m', 1, ambiguous_result, [ambiguous_result]
+            )
+            row = con.execute('select * from products where id=?', (product_id,)).fetchone()
+            self.assertEqual(row['price'], 6.49)
+            metadata = json.loads(row['source_metadata_json'])
+            self.assertTrue(metadata['price_ambiguous'])
+            self.assertTrue(metadata['price_overwrite_guarded'])
+            observations = [r['price_incl_gst'] for r in con.execute('select * from price_observations where product_id=?', (product_id,))]
+            self.assertEqual(observations, [7.49, 8.49])
+
+            multipack_category = {
+                'title': 'Search Results | Warehouse Stationery',
+                'url': 'https://www.warehousestationery.co.nz/search?q=tapo',
+                'content': 'Brother Label Maker Pink\nWS Packaging Tape Tan 48mm X 100m 6 Pack\n\n$20.99\nDymo Tape',
+                'score': 0.5,
+                '_rank': 99,
+            }
+            store_search_result(
+                con, run_id, ids['warehousestationery'], comp,
+                'packaging tape tan 48mm 100m', 1, product_result, [product_result, multipack_category]
+            )
+            row = con.execute('select * from products where id=?', (product_id,)).fetchone()
+            self.assertEqual(row['price'], 6.49)
+            observations = [r['price_incl_gst'] for r in con.execute('select * from price_observations where product_id=?', (product_id,))]
+            self.assertEqual(observations, [7.49, 8.49])
+            con.close()
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def test_quantity_and_unit_price(self):
         self.assertEqual(parse_quantity('OfficeMax Tape 48mm x 100m'), (100.0, 'metre'))

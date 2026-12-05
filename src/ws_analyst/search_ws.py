@@ -205,6 +205,39 @@ def non_price_context(text: str, start: int, end: int) -> bool:
     return bool(re.search(r'(free\s+delivery|delivery|shipping|orders)\s+(?:on\s+)?(?:orders\s+)?over\s*$', before))
 
 
+def quantity_signature(text: str | None) -> tuple[float, str] | None:
+    """Return a coarse quantity signature used to detect pack-size mismatches."""
+    value = (text or '').lower()
+    if not value:
+        return None
+    pack = re.search(r'\b(?:carton|box|pack|pkt)\s+of\s+(\d+(?:\.\d+)?)\b', value)
+    if not pack:
+        pack = re.search(r'\b(\d+(?:\.\d+)?)\s?(?:pack|pcs|pieces|piece)\b', value)
+    pack_count = float(pack.group(1)) if pack else 1.0
+    metre_matches = re.findall(r'(?<![a-z0-9])(\d+(?:\.\d+)?)\s?m\b', value)
+    if metre_matches:
+        return float(metre_matches[-1]) * pack_count, 'metre'
+    sheet = re.search(r'\b(\d+(?:\.\d+)?)\s?(sheet|sheets)\b', value)
+    if sheet:
+        return float(sheet.group(1)) * pack_count, 'sheet'
+    page = re.search(r'\b(\d+(?:\.\d+)?)\s?(page|pages)\b', value)
+    if page:
+        return float(page.group(1)) * pack_count, 'page'
+    if pack:
+        return pack_count, 'item'
+    return None
+
+
+def has_pack_quantity_suffix(text: str, end: int) -> bool:
+    """Whether text immediately after a matched title adds a pack quantity."""
+    following = text[end:end + 45]
+    return bool(re.match(
+        r'^\s*[-–—,]?\s*(?:\d+(?:\.\d+)?\s?(?:pack|pcs|pieces|piece)\b|(?:pack|pkt|box|carton)\s+of\s+\d+(?:\.\d+)?\b)',
+        following,
+        re.I,
+    ))
+
+
 def parse_snippet_price(title: str, content: str) -> dict[str, Any]:
     text = f'{title}\n{content or ""}'
     candidates: list[dict[str, Any]] = []
@@ -248,10 +281,17 @@ def supplemental_price_from_results(product_title: str, results: list[dict[str, 
         title_re = re.compile(pattern, re.I)
     except re.error:
         return {'price': None, 'price_text': None, 'price_confidence': 0.0, 'ambiguous': False, 'supplemental_url': None}
+    target_quantity = quantity_signature(title)
     for result in results:
         text = f"{result.get('title') or ''}\n{result.get('content') or ''}"
         match = title_re.search(text)
         if not match:
+            continue
+        if has_pack_quantity_suffix(text, match.end()):
+            continue
+        matched_window = text[match.start():min(len(text), match.end() + 45)]
+        matched_quantity = quantity_signature(matched_window)
+        if target_quantity and matched_quantity and target_quantity != matched_quantity:
             continue
         near = nearest_price(text, match.start(), match.end(), max_distance=60)
         if near is not None:
@@ -324,6 +364,23 @@ def store_search_result(
     if price_info.get('supplemental_url'):
         evidence += "\nSupplemental price evidence: " + (price_info.get('price_text') or '')
     evidence = evidence[:1500]
+    existing = con.execute(
+        "SELECT * FROM products WHERE retailer_id=? AND product_url=? AND source='search'",
+        (ws_retailer_id, result.get('url')),
+    ).fetchone()
+    guarded_price = None
+    price_overwrite_guarded = False
+    if (
+        existing is not None
+        and existing['price'] is not None
+        and (
+            price_info['price'] is None
+            or price_info.get('supplemental_url')
+            or price_info.get('ambiguous')
+        )
+    ):
+        guarded_price = float(price_info['price']) if price_info['price'] is not None else None
+        price_overwrite_guarded = True
     metadata = {
         'query': query,
         'query_number': query_number,
@@ -333,6 +390,8 @@ def store_search_result(
         'price_confidence': price_info['price_confidence'],
         'price_ambiguous': price_info['ambiguous'],
         'supplemental_price_url': price_info.get('supplemental_url'),
+        'price_overwrite_guarded': price_overwrite_guarded,
+        'guarded_supplemental_price': guarded_price,
         'competitor_product_id': int(competitor['id']),
     }
     name = title or str(competitor['name'])
@@ -341,7 +400,7 @@ def store_search_result(
         'product_url': result.get('url'),
         'name': name,
         'brand': inferred_brand,
-        'price': price_info['price'],
+        'price': existing['price'] if price_overwrite_guarded else price_info['price'],
         'currency': 'NZD' if price_info['price'] is not None else None,
         'availability': None,
         'source': 'search',
