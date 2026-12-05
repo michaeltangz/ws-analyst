@@ -336,6 +336,9 @@ def init_milestone3_schema(con: sqlite3.Connection) -> None:
             end_date TEXT,
             currency TEXT,
             evidence_text TEXT,
+            surface TEXT,
+            position_index INTEGER,
+            screenshot_region_json TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -410,6 +413,14 @@ def _add_column_if_missing(con: sqlite3.Connection, table: str, column: str, def
     if column not in _columns(con, table):
         con.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
 
+
+
+def _add_promotion_placement_columns(con: sqlite3.Connection) -> None:
+    _add_column_if_missing(con, 'promotions', 'surface', 'TEXT')
+    _add_column_if_missing(con, 'promotions', 'position_index', 'INTEGER')
+    _add_column_if_missing(con, 'promotions', 'screenshot_region_json', 'TEXT')
+    con.execute("UPDATE promotions SET surface='promotions_page' WHERE surface IS NULL AND lower(source_page_url) LIKE '%/promotions%'")
+
 def _repair_products_old_foreign_keys(con: sqlite3.Connection) -> None:
     # Repair child tables whose FK target was rewritten during an older products rebuild.
     broken = []
@@ -458,6 +469,9 @@ def _repair_products_old_foreign_keys(con: sqlite3.Connection) -> None:
             end_date TEXT,
             currency TEXT,
             evidence_text TEXT,
+            surface TEXT,
+            position_index INTEGER,
+            screenshot_region_json TEXT,
             created_at TEXT NOT NULL
         )''')
         old_cols = _columns(con, 'promotions_rebuild_old')
@@ -625,6 +639,7 @@ def init_search_schema(con: sqlite3.Connection) -> None:
     ]:
         _add_column_if_missing(con, 'product_matches', column, definition)
     _add_column_if_missing(con, 'promotions', 'promo_label', 'TEXT')
+    _add_promotion_placement_columns(con)
     _add_column_if_missing(con, 'llm_calls', 'reasoning_tokens', 'INTEGER')
 
     con.execute(
@@ -646,6 +661,7 @@ def init_search_schema(con: sqlite3.Connection) -> None:
         """
     )
     _repair_products_old_foreign_keys(con)
+    _add_promotion_placement_columns(con)
     con.commit()
 
 
@@ -705,8 +721,8 @@ def insert_promotion(con: sqlite3.Connection, run_id: int, retailer_id: int, pag
         INSERT INTO promotions(
             run_id, retailer_id, page_id, source_page_url, product_id, product_name, brand, barcode, product_url,
             regular_price, sale_price, discount_text, discount_percent, promo_text, promo_label, start_date, end_date,
-            currency, evidence_text, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            currency, evidence_text, surface, position_index, screenshot_region_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             run_id,
@@ -728,6 +744,9 @@ def insert_promotion(con: sqlite3.Connection, run_id: int, retailer_id: int, pag
             item.get('end_date'),
             item.get('currency'),
             item.get('evidence_text'),
+            item.get('surface'),
+            item.get('position_index'),
+            json.dumps(item.get('screenshot_region'), ensure_ascii=False) if item.get('screenshot_region') else None,
             utc_now(),
         ),
     )

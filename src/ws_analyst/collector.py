@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from .db import insert_page_visit
 from .agent_contracts import BlockPolicyInput
 from .policy import deterministic_block_policy
 from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
+from .placement import capture_hero_slide_screenshots, extract_homepage_placements, extract_promotions_page_placements, write_placement_artifact
 
 
 def slugify(text: str) -> str:
@@ -95,6 +97,17 @@ def collect_retailer_pages(
                         screenshot_path = str(screenshot_file)
                     except Exception as shot_error:
                         error = f'screenshot_error:{type(shot_error).__name__}'
+                    try:
+                        path_part = urllib.parse.urlsplit(url).path.rstrip('/')
+                        if path_part == '/promotions':
+                            placements = extract_promotions_page_placements(page)
+                            write_placement_artifact(run_dir / f'{stem}.placements.json', url, placements)
+                        elif path_part in {'', '/'}:
+                            placements = extract_homepage_placements(page)
+                            placement_errors = capture_hero_slide_screenshots(page, placements, run_dir, stem)
+                            write_placement_artifact(run_dir / f'{stem}.placements.json', url, placements, placement_errors)
+                    except Exception as placement_error:
+                        summary['errors'].append(f'placement extraction error at {url}: {type(placement_error).__name__}:{str(placement_error)[:200]}')
                 except Exception as e:
                     error = f'visit_error:{type(e).__name__}:{str(e)[:200]}'
                     try:

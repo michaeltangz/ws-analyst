@@ -20,6 +20,7 @@ from pydantic_ai import ImageUrl
 from .agent_contracts import ExtractorInput
 from .agent_runtime import run_structured_agent
 from .db import insert_extraction_reject, insert_llm_call
+from .placement import canonical_target_url, load_placement_artifact
 
 
 class PromotionRecord(BaseModel):
@@ -38,6 +39,9 @@ class PromotionRecord(BaseModel):
     currency: str | None = 'NZD'
     evidence_text: str
     source_page_url: str | None = None
+    surface: str | None = None
+    position_index: int | None = None
+    screenshot_region: dict[str, Any] | None = None
 
 
 class ServiceRecord(BaseModel):
@@ -451,6 +455,37 @@ def parse_model_json(text: str) -> dict[str, Any]:
     return json.loads(stripped)
 
 
+def apply_promotion_placements(result: ExtractionResult, placements: list[dict[str, Any]], source_url: str) -> None:
+    def simplify(value: str | None) -> str:
+        return ' '.join((value or '').lower().split())
+
+    def url_key(value: str | None) -> str | None:
+        return canonical_target_url(value, source_url)
+
+    def code_from_url(value: str | None) -> str | None:
+        if not value:
+            return None
+        match = re.search(r'-(\d{5,})(?:\.html?)?/?$', urllib.parse.urlsplit(value).path)
+        return match.group(1) if match else None
+
+    page_placements = [item for item in placements if item.get('surface') == 'promotions_page']
+    by_url = {url_key(item.get('url')): item for item in page_placements if url_key(item.get('url'))}
+    by_code = {str(item.get('product_code')): item for item in page_placements if item.get('product_code')}
+    by_name = {simplify(item.get('name')): item for item in page_placements if item.get('name')}
+    for item in result.promotions:
+        placement = by_url.get(url_key(item.product_url))
+        if placement is None:
+            code = code_from_url(item.product_url)
+            placement = by_code.get(code or '')
+        if placement is None:
+            placement = by_name.get(simplify(item.product_name))
+        if placement is None:
+            continue
+        item.surface = 'promotions_page'
+        item.position_index = placement.get('position_index')
+        item.screenshot_region = placement.get('screenshot_region')
+
+
 def extract_page_promotions(
     con: sqlite3.Connection,
     run_id: int,
@@ -518,6 +553,7 @@ def extract_page_promotions(
                 item.source_page_url = source_url
                 item.product_url = normalize_product_url(item.product_url, source_url)
                 normalize_promotion_price_record(item, embedded, html)
+            apply_promotion_placements(result, load_placement_artifact(html_path), source_url)
             for service in result.services:
                 service.url = normalize_product_url(service.url, source_url)
             raw_path = raw_dir / f'extraction_attempt_{attempt}.txt'

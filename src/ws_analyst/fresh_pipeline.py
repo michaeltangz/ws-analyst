@@ -10,6 +10,7 @@ from .config import BASE_DIR, DATA_DIR
 from .db import insert_extraction_reject, insert_promotion, insert_service, update_promotion_product
 from .enrichment import upsert_jsonld_product
 from .extraction import extract_page_promotions
+from .placement import homepage_promotion_rows, is_probable_product_url, load_placement_artifact
 from .matching import run_matching
 from .search_ws import (
     build_product_query_variants,
@@ -42,7 +43,7 @@ def enrich_collected_pages(con, run_id: int, retailer_id: int) -> tuple[dict[str
     products_by_original_url: dict[str, int] = {}
     errors: list[dict[str, str]] = []
     for row in successful_visit_rows(con, run_id, retailer_id):
-        if row['url'].endswith('/promotions') or row['url'].endswith('warehousestationery.co.nz/'):
+        if row['url'].endswith('/promotions') or row['url'].endswith('warehousestationery.co.nz/') or row['url'].endswith('officemax.co.nz/'):
             continue
         try:
             html = Path(row['html_path']).read_text(encoding='utf-8', errors='replace')
@@ -87,10 +88,34 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
     for service in extraction.services:
         insert_service(con, run_id, retailer_id, int(page['id']), source_url, service.model_dump())
 
+    homepage_url = site['website']
+    homepage_page = con.execute(
+        """
+        SELECT * FROM pages_visited
+        WHERE run_id=? AND retailer_id=? AND url=? AND blocked=0 AND html_path IS NOT NULL
+        ORDER BY id DESC LIMIT 1
+        """,
+        (run_id, retailer_id, homepage_url),
+    ).fetchone()
+    homepage_rows_extracted = 0
+    homepage_placement_errors: list[str] = []
+    if homepage_page is not None:
+        try:
+            homepage_placements = load_placement_artifact(Path(homepage_page['html_path']))
+            for item in homepage_promotion_rows(homepage_placements):
+                item['source_page_url'] = homepage_url
+                promotion_id = insert_promotion(con, run_id, retailer_id, int(homepage_page['id']), item)
+                promotion_rows.append({'id': promotion_id, 'product_url': item.get('product_url'), 'product_name': item.get('product_name')})
+                homepage_rows_extracted += 1
+        except Exception as exc:
+            homepage_placement_errors.append(f'{type(exc).__name__}:{str(exc)[:300]}')
+    else:
+        homepage_placement_errors.append('homepage page capture not found')
+
     product_urls = []
     for row in promotion_rows:
         url = row.get('product_url')
-        if url and url not in product_urls:
+        if url and is_probable_product_url(str(url)) and url not in product_urls:
             product_urls.append(str(url))
     product_urls = product_urls[: int(config['extraction']['max_products'])]
     collection_summary = None
@@ -109,6 +134,8 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
         'extracted_promotions': len(extraction.promotions),
         'extracted_services': len(extraction.services),
         'extraction_notes': extraction.extraction_notes[:10],
+        'homepage_promotion_rows': homepage_rows_extracted,
+        'homepage_placement_errors': homepage_placement_errors,
         'product_urls_to_enrich': len(product_urls),
         'competitor_collection': collection_summary,
         'competitor_products_enriched': len(products_by_original_url),
