@@ -1,0 +1,340 @@
+{
+  "artifact_type": "jev_shadow_scoring_pass1",
+  "source_artifact": "data/evals/jev_shadow_pass2_nosnippet_20261205.json",
+  "method": "Production-like approximation: Jev selected-option probability mapped through current 0.82/0.60 thresholds; deterministic prefilter rows remain no_match; explicit material alternatives fall back to manual_review. This is a shadow evaluation, not a production replay.",
+  "model": "typesafe/jev-1.14",
+  "usage": {
+    "cost": 0.00125475,
+    "input_tokens": 29875,
+    "output_tokens": 1194
+  },
+  "overall": {
+    "strict_correct": 20,
+    "total": 25,
+    "incorrect": [
+      "MT09",
+      "MT11",
+      "MT14",
+      "MT18",
+      "MT22"
+    ]
+  },
+  "tuning": {
+    "strict_correct": 11,
+    "total": 13,
+    "incorrect": [
+      "MT09",
+      "MT14"
+    ]
+  },
+  "held_out": {
+    "strict_correct": 9,
+    "total": 12,
+    "incorrect": [
+      "MT11",
+      "MT18",
+      "MT22"
+    ]
+  },
+  "accepted_correct": {
+    "correct": 6,
+    "total": 11
+  },
+  "gaps_correct": {
+    "correct": 10,
+    "total": 10
+  },
+  "material_alternatives_correct": {
+    "correct": 4,
+    "total": 4
+  },
+  "material_alternatives_auto_matched": 0,
+  "auto_precision": {
+    "correct": 5,
+    "total": 5,
+    "rows": [
+      "MT01",
+      "MT03",
+      "MT05",
+      "MT17",
+      "MT19"
+    ]
+  },
+  "rows": [
+    {
+      "sample_id": "MT01",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2892246",
+      "jev_choice": "c74",
+      "jev_confidence": 0.97,
+      "material_fallback": false,
+      "final_status": "auto_matched",
+      "selected_code": "W2892246",
+      "correct": true
+    },
+    {
+      "sample_id": "MT02",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2216205",
+      "jev_choice": "c79",
+      "jev_confidence": 0.5,
+      "material_fallback": false,
+      "final_status": "manual_review",
+      "selected_code": "W2216205",
+      "correct": true
+    },
+    {
+      "sample_id": "MT03",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2213332",
+      "jev_choice": "c41",
+      "jev_confidence": 0.8,
+      "material_fallback": false,
+      "final_status": "auto_matched",
+      "selected_code": "W2213332",
+      "correct": true
+    },
+    {
+      "sample_id": "MT04",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.99,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT05",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2892254",
+      "jev_choice": "c30",
+      "jev_confidence": 0.96,
+      "material_fallback": false,
+      "final_status": "auto_matched",
+      "selected_code": "W2892254",
+      "correct": true
+    },
+    {
+      "sample_id": "MT06",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.6,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT07",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 1.0,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT08",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.99,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT09",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2213330",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.56,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": false
+    },
+    {
+      "sample_id": "MT10",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.99,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT11",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2213331",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.93,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": false
+    },
+    {
+      "sample_id": "MT12",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.97,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT13",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.84,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT14",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W3068189",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.96,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": false
+    },
+    {
+      "sample_id": "MT15",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": null,
+      "jev_confidence": null,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT16",
+      "truth_class": "different_material_alternative",
+      "expected_code": "W2250904",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 1.0,
+      "material_fallback": true,
+      "final_status": "manual_review",
+      "selected_code": "W2250904",
+      "correct": true
+    },
+    {
+      "sample_id": "MT17",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2249967",
+      "jev_choice": "c126",
+      "jev_confidence": 0.91,
+      "material_fallback": false,
+      "final_status": "auto_matched",
+      "selected_code": "W2249967",
+      "correct": true
+    },
+    {
+      "sample_id": "MT18",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2216812",
+      "jev_choice": "c36",
+      "jev_confidence": 0.06,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "W2216812",
+      "correct": false
+    },
+    {
+      "sample_id": "MT19",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2216811",
+      "jev_choice": "c38",
+      "jev_confidence": 0.84,
+      "material_fallback": false,
+      "final_status": "auto_matched",
+      "selected_code": "W2216811",
+      "correct": true
+    },
+    {
+      "sample_id": "MT20",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": null,
+      "jev_confidence": null,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    },
+    {
+      "sample_id": "MT21",
+      "truth_class": "different_material_alternative",
+      "expected_code": "W2249967",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 1.0,
+      "material_fallback": true,
+      "final_status": "manual_review",
+      "selected_code": "W2249967",
+      "correct": true
+    },
+    {
+      "sample_id": "MT22",
+      "truth_class": "accepted_equivalent",
+      "expected_code": "W2548807",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.76,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": false
+    },
+    {
+      "sample_id": "MT23",
+      "truth_class": "different_material_alternative",
+      "expected_code": "W2216811",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 1.0,
+      "material_fallback": true,
+      "final_status": "manual_review",
+      "selected_code": "W2216811",
+      "correct": true
+    },
+    {
+      "sample_id": "MT24",
+      "truth_class": "different_material_alternative",
+      "expected_code": "W2216812",
+      "jev_choice": "no_equivalent",
+      "jev_confidence": 0.97,
+      "material_fallback": true,
+      "final_status": "manual_review",
+      "selected_code": "W2216812",
+      "correct": true
+    },
+    {
+      "sample_id": "MT25",
+      "truth_class": "confirmed_gap",
+      "expected_code": "",
+      "jev_choice": null,
+      "jev_confidence": null,
+      "material_fallback": false,
+      "final_status": "no_match",
+      "selected_code": "",
+      "correct": true
+    }
+  ]
+}
