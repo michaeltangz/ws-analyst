@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 import urllib.parse
+from functools import lru_cache
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -16,6 +17,7 @@ from .db import insert_price_observation, upsert_product
 from .enrichment import normalize_gtin13
 from .matching import dimension_keys, dimension_pair_similarity, format_incompatibility, material_features
 from .product_types import core_product_type, same_core_product_type
+from .ontology import ontology_category_for_name
 
 GENERIC_TOKENS = {
     'the', 'and', 'with', 'for', 'pack', 'each', 'box', 'black', 'white', 'clear', 'colour', 'color',
@@ -23,6 +25,7 @@ GENERIC_TOKENS = {
 }
 
 
+@lru_cache(maxsize=20000)
 def tokenize(text: str) -> set[str]:
     tokens = set(re.findall(r'[a-z0-9]+', text.lower()))
     return {t for t in tokens if len(t) > 1 and t not in GENERIC_TOKENS}
@@ -108,6 +111,7 @@ def load_ws_sitemap_urls(
     return deduped, meta
 
 
+@lru_cache(maxsize=20000)
 def slug_tokens(url: str) -> set[str]:
     path = urllib.parse.urlsplit(url).path.strip('/')
     parts = path.split('/') if path else []
@@ -136,6 +140,7 @@ def select_ws_candidates(product_name: str, sitemap_urls: list[str], limit: int)
     return scored[:limit]
 
 
+@lru_cache(maxsize=20000)
 def slug_title(url: str) -> str:
     path = urllib.parse.urlsplit(url).path.strip('/')
     parts = path.split('/') if path else []
@@ -158,6 +163,7 @@ def select_ws_candidates_for_queries(
     a bonus so broad token overlap cannot push unrelated products into the judge pool.
     """
     core = core_product_type(product_name)
+    product_category = ontology_category_for_name(product_name)
     product_dimensions = dimension_keys(product_name)
     scored_rows: list[tuple[str, float]] = []
     for url in sitemap_urls:
@@ -174,10 +180,19 @@ def select_ws_candidates_for_queries(
                 score += (0.30 * dimension_pair_similarity(product_name, title)) - 0.15
         elif product_dimensions and not candidate_dimensions:
             score -= 0.05
+        candidate_category = ontology_category_for_name(title)
+        if product_category and product_category == candidate_category:
+            # Ontology-aware retrieval keeps same-category alternatives in the pool.
+            # In particular, whiteboard surface-material differences are reviewable
+            # alternatives rather than retrieval-time negative evidence.
+            score += 0.12
         product_materials = material_features(product_name)
         candidate_materials = material_features(title)
         if product_materials and candidate_materials:
-            score += 0.20 if product_materials & candidate_materials else -0.20
+            if product_materials & candidate_materials:
+                score += 0.20
+            elif product_category != 'whiteboard' or candidate_category != 'whiteboard':
+                score -= 0.20
         if format_incompatibility(product_name, title):
             score -= 0.20
         if score >= 0.25:

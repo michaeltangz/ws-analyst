@@ -12,6 +12,7 @@ from .db import insert_extraction_reject
 from .agent_contracts import MatcherInput
 from .agent_runtime import run_structured_agent
 from .matching import parse_quantity, unit_price
+from .ontology import classify_product
 
 
 class KeyDifferences(BaseModel):
@@ -86,6 +87,8 @@ Critical rules:
 - Any Warehouse Stationery brand is acceptable, including house brands and third-party brands.
 - Do not require the brands to match for equivalent products.
 - Consider product type first, then key dimensions/size, material, format, colour where relevant, and pack quantity.
+- Use the supplied ontology_attributes as authoritative normalized evidence when they conflict with noisy raw wording. Exact-required differences in size class, dimensions, gsm, paper size, tape colour/format, memo-cube form, or explicit colour scheme mean the candidate is not equivalent.
+- For whiteboards, an explicitly different surface material is a reviewable alternative rather than an equivalent product; return best_candidate_id=null for it. An unspecified surface is unknown evidence, not a confirmed mismatch: if the other key attributes match, you may select the candidate and must note the unknown surface.
 - For wall-mounted whiteboards, reversed dimension order such as 600 x 900mm versus 900 x 600mm is the same physical size unless the product explicitly requires a portrait or landscape orientation.
 - Pack-size differences do not automatically prevent equivalence; note them in key_differences.pack.
 - Accessory and format differences matter for price comparison. If the candidate bundles a meaningful extra item or component (for example a dispenser, holder, kit, or mobile stand), treat it as not equivalent and return best_candidate_id=null, even if the underlying product is otherwise similar. Ordinary included components do not count as meaningful extras.
@@ -214,11 +217,16 @@ def judge_candidates(
     env: dict[str, str],
     config: dict[str, Any],
     data_dir: Path,
+    catalog_names: list[str] | None = None,
 ) -> dict[str, Any]:
     judge_cfg = config.get('llm_judge', {})
     evidence_chars = int(judge_cfg.get('evidence_chars', 900))
     competitors = competitor_payload(comp)
     candidates = [candidate_payload(row, evidence_chars) for row in candidate_rows]
+    catalog_names = list(dict.fromkeys([comp['name']] + (catalog_names or [row['name'] for row in candidate_rows])))
+    competitors['ontology_attributes'] = classify_product(comp['name'], catalog_names).model_dump(mode='json')
+    for payload, row in zip(candidates, candidate_rows):
+        payload['ontology_attributes'] = classify_product(row['name'], catalog_names).model_dump(mode='json')
     candidate_ids = {int(row['id']) for row in candidate_rows}
     raw_dir = data_dir / 'llm_raw' / f'run_{run_id}'
     raw_dir.mkdir(parents=True, exist_ok=True)

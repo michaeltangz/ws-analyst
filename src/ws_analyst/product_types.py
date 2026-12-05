@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 # Canonical product-type terms used both for search query construction and for
 # distinguishing genuine same-type candidate rejections from unrelated search noise.
@@ -17,6 +18,7 @@ CORE_PRODUCT_TYPES: dict[str, tuple[str, ...]] = {
 }
 
 
+@lru_cache(maxsize=20000)
 def norm_product_text(value: str | None) -> str:
     return re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9]+', ' ', (value or '').lower())).strip()
 
@@ -27,6 +29,7 @@ def contains_product_term(text: str, term: str) -> bool:
     return bool(re.search(pattern, text))
 
 
+@lru_cache(maxsize=20000)
 def core_product_type(name: str | None) -> str | None:
     text = norm_product_text(name)
     if not text:

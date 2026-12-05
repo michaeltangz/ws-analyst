@@ -1,0 +1,6 @@
+{
+  "frozen_at": "2026-12-05",
+  "method": "stratified by grouped product category and truth class; post-v0 proposals may use tuning rows only",
+  "tuning": ["MT01", "MT03", "MT04", "MT07", "MT08", "MT09", "MT14", "MT15", "MT16", "MT17", "MT19", "MT20", "MT23"],
+  "held_out": ["MT02", "MT05", "MT06", "MT10", "MT11", "MT12", "MT13", "MT18", "MT21", "MT22", "MT24", "MT25"]
+}

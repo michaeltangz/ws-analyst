@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +99,74 @@ def init_db(con: sqlite3.Connection) -> None:
     con.commit()
     init_milestone3_schema(con)
     init_search_schema(con)
+    init_ontology_schema(con)
+    from .ontology import seed_ontology_v0
+    seed_ontology_v0(con)
+
+
+def init_ontology_schema(con: sqlite3.Connection) -> None:
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ontology_versions (
+            id INTEGER PRIMARY KEY,
+            version TEXT NOT NULL UNIQUE,
+            parent_version TEXT,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            approved_by TEXT,
+            notes TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS ontology_categories (
+            id INTEGER PRIMARY KEY,
+            version_id INTEGER NOT NULL REFERENCES ontology_versions(id),
+            parent_id INTEGER,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            status TEXT NOT NULL,
+            UNIQUE(version_id, path)
+        );
+
+        CREATE TABLE IF NOT EXISTS ontology_attributes (
+            id INTEGER PRIMARY KEY,
+            version_id INTEGER NOT NULL REFERENCES ontology_versions(id),
+            category_id INTEGER NOT NULL REFERENCES ontology_categories(id),
+            name TEXT NOT NULL,
+            allowed_values_json TEXT NOT NULL,
+            comparison_rule TEXT NOT NULL,
+            status TEXT NOT NULL,
+            UNIQUE(version_id, category_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS product_category_assignments (
+            id INTEGER PRIMARY KEY,
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            category_id INTEGER NOT NULL REFERENCES ontology_categories(id),
+            attributes_json TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            source TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ontology_change_proposals (
+            id INTEGER PRIMARY KEY,
+            parent_version_id INTEGER NOT NULL REFERENCES ontology_versions(id),
+            proposal_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            evidence_json TEXT NOT NULL,
+            source_signal TEXT NOT NULL,
+            status TEXT NOT NULL,
+            llm_model TEXT,
+            llm_cost REAL,
+            reviewer TEXT,
+            created_at TEXT NOT NULL,
+            reviewed_at TEXT
+        );
+        """
+    )
+    con.commit()
 
 
 def upsert_retailers(con: sqlite3.Connection, retailers: dict[str, dict[str, Any]]) -> dict[str, int]:
@@ -547,6 +616,12 @@ def init_search_schema(con: sqlite3.Connection) -> None:
         ('shelf_price_pct_delta', 'REAL'),
         ('llm_guardrail_applied', 'INTEGER'),
         ('llm_guardrail_reason', 'TEXT'),
+        ('ontology_category', 'TEXT'),
+        ('ontology_status', 'TEXT'),
+        ('ontology_reasons_json', 'TEXT'),
+        ('ontology_notes_json', 'TEXT'),
+        ('ontology_attributes_json', 'TEXT'),
+        ('ontology_material_alternative', 'INTEGER'),
     ]:
         _add_column_if_missing(con, 'product_matches', column, definition)
     _add_column_if_missing(con, 'promotions', 'promo_label', 'TEXT')
@@ -788,8 +863,10 @@ def insert_product_match(
             shelf_price_delta, competitor_unit_price, ws_unit_price, unit_type, unit_price_delta, brand_segment,
             rule_ws_product_id, rule_confidence, rule_status, llm_is_equivalent, llm_product_type,
             llm_key_differences_json, llm_reason, llm_response_path, shelf_price_pct_delta,
-            llm_guardrail_applied, llm_guardrail_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            llm_guardrail_applied, llm_guardrail_reason,
+            ontology_category, ontology_status, ontology_reasons_json, ontology_notes_json,
+            ontology_attributes_json, ontology_material_alternative
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             run_id, competitor_product_id, ws_product_id, method, confidence, status, evidence[:2000], utc_now(),
@@ -801,6 +878,15 @@ def insert_product_match(
             details.get('llm_is_equivalent'), details.get('llm_product_type'), details.get('llm_key_differences_json'),
             details.get('llm_reason'), details.get('llm_response_path'), details.get('shelf_price_pct_delta'),
             details.get('llm_guardrail_applied'), details.get('llm_guardrail_reason'),
+            details.get('ontology_category'), details.get('ontology_status'),
+            json.dumps(details.get('ontology_reasons') or [], ensure_ascii=False),
+            json.dumps(details.get('ontology_notes') or [], ensure_ascii=False),
+            json.dumps({
+                'competitor': details.get('ontology_competitor_attributes') or {},
+                'candidate': details.get('ontology_candidate_attributes') or {},
+                'unknowns': details.get('ontology_unknowns') or [],
+            }, ensure_ascii=False, sort_keys=True),
+            details.get('ontology_material_alternative'),
         ),
     )
     con.commit()

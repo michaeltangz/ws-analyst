@@ -4,12 +4,14 @@ import difflib
 import json
 import re
 import sqlite3
+from functools import lru_cache
 from datetime import datetime, timezone
 from typing import Any
 
 from .brands import brand_segment, is_house_brand
 from .db import insert_product_match
 from .product_types import core_product_type, same_core_product_type
+from .ontology import compare_products, refresh_product_category_assignments
 
 
 def norm_text(value: str | None) -> str:
@@ -29,14 +31,18 @@ def name_tokens(value: str | None) -> set[str]:
     return normalized
 
 
+@lru_cache(maxsize=20000)
 def dimension_keys(value: str | None) -> set[str]:
     text = (value or '').lower()
     keys = set()
-    for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text):
+    pair_matches = list(re.finditer(r'\b(\d+(?:\.\d+)?)\s*(?:mm)?\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text))
+    if not pair_matches:
+        pair_matches = list(re.finditer(r'\b(\d{3,4})\s*x\s*(\d{3,4})\b', text))
+    for match in pair_matches:
         sides = sorted([float(match.group(1)), float(match.group(2))])
         fmt = lambda v: str(int(v)) if v.is_integer() else str(v)
         keys.add(f'{fmt(sides[0])}x{fmt(sides[1])}mm')
-    without_multi = re.sub(r'\b\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*mm\b', ' ', text)
+    without_multi = re.sub(r'\b\d+(?:\.\d+)?\s*(?:mm)?\s*x\s*\d+(?:\.\d+)?\s*mm\b|\b\d{3,4}\s*x\s*\d{3,4}\b', ' ', text)
     for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*mm\b', without_multi):
         keys.add(f'{match.group(1)}mm')
     if not keys:
@@ -45,10 +51,14 @@ def dimension_keys(value: str | None) -> set[str]:
     return keys
 
 
+@lru_cache(maxsize=20000)
 def dimension_pairs(value: str | None) -> list[tuple[float, float]]:
     text = (value or '').lower()
     pairs = []
-    for match in re.finditer(r'\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text):
+    pair_matches = list(re.finditer(r'\b(\d+(?:\.\d+)?)\s*(?:mm)?\s*x\s*(\d+(?:\.\d+)?)\s*mm\b', text))
+    if not pair_matches:
+        pair_matches = list(re.finditer(r'\b(\d{3,4})\s*x\s*(\d{3,4})\b', text))
+    for match in pair_matches:
         pairs.append(tuple(sorted([float(match.group(1)), float(match.group(2))])))
     return pairs
 
@@ -118,12 +128,17 @@ def strip_standard_format_features(value: str | None, standard_features: list[st
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def format_features(value: str | None, standard_features: list[str] | None = None) -> set[str]:
-    text = strip_standard_format_features(value, standard_features).lower()
+@lru_cache(maxsize=20000)
+def _format_features_cached(text: str) -> set[str]:
     features = {name for name, pattern in FORMAT_FEATURE_PATTERNS.items() if pattern.search(text)}
     if 'memo cube' in text and re.search(r'\bcomplete\b', text, re.I):
         features.add('holder')
     return features
+
+
+def format_features(value: str | None, standard_features: list[str] | None = None) -> set[str]:
+    text = strip_standard_format_features(value, standard_features).lower()
+    return set(_format_features_cached(text))
 
 
 def format_incompatibility(
@@ -232,6 +247,7 @@ MATERIAL_FEATURE_TOKENS = {'porcelain', 'acrylic', 'glass', 'aluminium', 'alumin
 MATERIAL_ALIASES = {'aluminum': 'aluminium'}
 
 
+@lru_cache(maxsize=20000)
 def material_features(value: str | None) -> set[str]:
     tokens = {token for token in re.findall(r'[a-z]+', (value or '').lower()) if token in MATERIAL_FEATURE_TOKENS}
     return {MATERIAL_ALIASES.get(token, token) for token in tokens}
@@ -503,6 +519,65 @@ def insert_llm_no_candidate(
     )
 
 
+def ontology_details(comparison: Any) -> dict[str, Any]:
+    return {
+        'ontology_category': comparison.category,
+        'ontology_status': comparison.status,
+        'ontology_reasons': comparison.reasons,
+        'ontology_notes': comparison.notes,
+        'ontology_unknowns': comparison.unknowns,
+        'ontology_competitor_attributes': comparison.competitor_attributes,
+        'ontology_candidate_attributes': comparison.candidate_attributes,
+    }
+
+
+def first_material_alternative(
+    comp: sqlite3.Row,
+    scored_rows: list[tuple[sqlite3.Row, float]],
+    catalog_names: list[str],
+) -> tuple[sqlite3.Row, Any] | None:
+    comparisons = [(row, compare_products(comp['name'], row['name'], catalog_names)) for row, _score in scored_rows]
+    competitor_material = next(
+        (comparison.competitor_attributes.get('surface_material') for _row, comparison in comparisons if comparison.category == 'whiteboard'),
+        None,
+    )
+    if competitor_material:
+        exact_material_available = any(
+            comparison.status == 'compatible' and comparison.candidate_attributes.get('surface_material') == competitor_material
+            for _row, comparison in comparisons
+        )
+        if exact_material_available:
+            return None
+    for row, comparison in comparisons:
+        if comparison.status == 'alternative':
+            return row, comparison
+    return None
+
+
+def prefer_explicit_material_alternative(
+    comp: sqlite3.Row,
+    selected: sqlite3.Row,
+    selected_comparison: Any,
+    scored_rows: list[tuple[sqlite3.Row, float]],
+    catalog_names: list[str],
+) -> tuple[sqlite3.Row, Any, bool]:
+    """Surface an explicit material alternative when the selected row has unknown material.
+
+    An unspecified surface cannot be confirmed equivalent, while an explicit material
+    difference is exactly the reviewable alternative the ontology is intended to expose.
+    An explicit alternative is never auto-matched; an unspecified surface remains reviewable evidence.
+    """
+    if selected_comparison.status != 'compatible' or selected_comparison.candidate_attributes.get('surface_material'):
+        return selected, selected_comparison, False
+    found = first_material_alternative(comp, scored_rows, catalog_names)
+    if found is None:
+        return selected, selected_comparison, False
+    alternative, alternative_comparison = found
+    if int(alternative['id']) == int(selected['id']):
+        return selected, selected_comparison, False
+    return alternative, alternative_comparison, True
+
+
 def run_matching(
     con: sqlite3.Connection,
     run_id: int,
@@ -528,11 +603,14 @@ def run_matching(
         all_ws_rows = [row for row in all_ws_rows if int(row["id"]) in ws_product_ids]
     ws_rows = dedupe_ws_rows(all_ws_rows)
     rows_by_id = {int(row['id']): row for row in ws_rows}
+    catalog_names = list(dict.fromkeys([row['name'] for row in competitors] + [row['name'] for row in ws_rows]))
+    ontology_assignment_count = refresh_product_category_assignments(con, list(competitors) + list(ws_rows), catalog_names)
     summary: dict[str, Any] = {
         'competitor_products': len(competitors), 'ws_products': len(all_ws_rows),
         'ws_products_after_dedupe': len(ws_rows), 'inserted': 0, 'auto_matched': 0,
         'manual_review': 0, 'no_match': 0, 'no_ws_source': 0, 'identical': 0, 'equivalent': 0,
         'house_brand_segment': 0, 'llm_judged': 0, 'llm_errors': 0, 'llm_rejected': 0, 'format_rejected': 0,
+        'ontology_assignments': ontology_assignment_count, 'ontology_rejected': 0, 'ontology_alternatives': 0,
     }
     for comp in competitors:
         if not ws_rows:
@@ -627,16 +705,34 @@ def run_matching(
         standard_features = config.get('llm_judge', {}).get('standard_included_features') or []
         compatible_scored = []
         format_rejections = []
+        ontology_comparisons: dict[int, Any] = {}
         for row, score in scored:
             mismatch = format_incompatibility(comp['name'], row['name'], standard_features)
+            ontology_comparison = compare_products(comp['name'], row['name'], catalog_names)
+            ontology_comparisons[int(row['id'])] = ontology_comparison
+            if ontology_comparison.status == 'incompatible':
+                mismatch = 'ontology guard: ' + '; '.join(ontology_comparison.reasons)
             if mismatch:
                 format_rejections.append((row, score, mismatch))
             else:
                 compatible_scored.append((row, score))
+        ontology_category_seen = any(comparison.category for comparison in ontology_comparisons.values())
+        if ontology_category_seen:
+            # For ontology-covered categories, unrelated retrieval noise must not
+            # dilute the judge pool or mask a strict same-category rejection.
+            compatible_scored = [
+                (row, score) for row, score in compatible_scored
+                if ontology_comparisons[int(row['id'])].category is not None
+            ]
         judge_rows = [row for row, _score in compatible_scored[:max_judge_candidates]]
         if not judge_rows:
             if format_rejections:
                 details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+                ontology_rejections = [ontology_comparisons[int(row['id'])] for row, _score, _mismatch in format_rejections if ontology_comparisons.get(int(row['id'])) and ontology_comparisons[int(row['id'])].status == 'incompatible']
+                if ontology_rejections:
+                    details.update(ontology_details(ontology_rejections[0]))
+                    details['ontology_rejected_candidate_count'] = len(ontology_rejections)
+                    summary['ontology_rejected'] += 1
                 same_type_seen = any(same_core_product_type(comp['name'], row['name']) for row, _score, _mismatch in format_rejections)
                 details['search_candidate_quality'] = 'same_type_rejected' if same_type_seen else 'unrelated_search_results'
                 rejection_basis = (
@@ -665,17 +761,31 @@ def run_matching(
         if env is None or data_dir is None:
             raise RuntimeError('LLM judge requires env and data_dir')
         from .llm_judge import judge_candidates
-        judgment = judge_candidates(con, run_id, competitor_retailer_id, comp, judge_rows, env, config, data_dir)
+        judgment = judge_candidates(con, run_id, competitor_retailer_id, comp, judge_rows, env, config, data_dir, catalog_names)
         result = judgment['result']
         summary['llm_judged'] += 1
         if result is None:
-            details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
-            details.update({'llm_response_path': judgment.get('response_path')})
-            insert_product_match(
-                con, run_id, int(comp['id']), None, 'name', 0.0, 'manual_review',
-                f"LLM judge failed after retry: {judgment.get('error')}; match_type=equivalent; {price_evidence(details)}",
-                details,
-            )
+            alternative_found = first_material_alternative(comp, compatible_scored, catalog_names)
+            if alternative_found is not None:
+                alternative_row, alternative_comparison = alternative_found
+                details = add_rule_details(match_details(comp, alternative_row, 'equivalent'), rule)
+                details.update({'llm_response_path': judgment.get('response_path')})
+                details.update(ontology_details(alternative_comparison))
+                details['ontology_material_alternative'] = 1
+                evidence = (
+                    f"LLM judge failed after retry: {judgment.get('error')}; ontology material alternative requires manual review: "
+                    f"{'; '.join(alternative_comparison.reasons)}; match_type=equivalent; {price_evidence(details)}"
+                )
+                insert_product_match(con, run_id, int(comp['id']), int(alternative_row['id']), 'name', 0.60, 'manual_review', evidence, details)
+                summary['ontology_alternatives'] += 1
+            else:
+                details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
+                details.update({'llm_response_path': judgment.get('response_path')})
+                insert_product_match(
+                    con, run_id, int(comp['id']), None, 'name', 0.0, 'manual_review',
+                    f"LLM judge failed after retry: {judgment.get('error')}; match_type=equivalent; {price_evidence(details)}",
+                    details,
+                )
             summary['inserted'] += 1
             summary['manual_review'] += 1
             summary['llm_errors'] += 1
@@ -689,6 +799,27 @@ def run_matching(
             'llm_response_path': judgment.get('response_path'),
         }
         if result.best_candidate_id is None:
+            alternative_found = first_material_alternative(comp, compatible_scored, catalog_names)
+            if alternative_found is not None:
+                alternative_row, alternative_comparison = alternative_found
+                details = add_rule_details(match_details(comp, alternative_row, 'equivalent'), rule)
+                details.update(llm_common)
+                details.update(ontology_details(alternative_comparison))
+                details['ontology_material_alternative'] = 1
+                evidence = (
+                    f"Ontology material alternative requires manual review: {'; '.join(alternative_comparison.reasons)}; "
+                    f"LLM rejected equivalence: {result.reason}; match_type=equivalent"
+                )
+                if alternative_comparison.notes:
+                    evidence += '; ' + '; '.join(alternative_comparison.notes)
+                evidence += '; ' + price_evidence(details)
+                insert_product_match(con, run_id, int(comp['id']), int(alternative_row['id']), 'name', 0.60, 'manual_review', evidence, details)
+                summary['inserted'] += 1
+                summary['manual_review'] += 1
+                summary['llm_rejected'] += 1
+                summary['ontology_alternatives'] += 1
+                summary['equivalent'] += 1
+                continue
             details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
             details.update(llm_common)
             same_type_seen = any(same_core_product_type(comp['name'], row['name']) for row in judge_rows)
@@ -725,11 +856,21 @@ def run_matching(
         from .llm_judge import accessory_guardrail_reason
         confidence = float(result.confidence)
         selected_material_mismatch = surface_material_incompatibility(comp['name'], selected['name'])
+        selected_ontology_comparison = compare_products(comp['name'], selected['name'], catalog_names)
+        selected, selected_ontology_comparison, ontology_alternative_override = prefer_explicit_material_alternative(
+            comp, selected, selected_ontology_comparison, compatible_scored, catalog_names
+        )
+        if ontology_alternative_override:
+            llm_common['llm_guardrail_applied'] = 1
+            llm_common['llm_guardrail_reason'] = 'ontology preferred explicit material alternative over unspecified-material candidate'
+        selected_material_mismatch = surface_material_incompatibility(comp['name'], selected['name'])
         if selected_material_mismatch:
             result.key_differences.material = selected_material_mismatch
             llm_common['llm_key_differences_json'] = json.dumps(result.key_differences.model_dump(), ensure_ascii=False)
         guardrail_reason = accessory_guardrail_reason(result, standard_features)
         selected_format_mismatch = format_incompatibility(comp['name'], selected['name'], standard_features)
+        if selected_ontology_comparison.status == 'incompatible':
+            selected_format_mismatch = 'ontology guard: ' + '; '.join(selected_ontology_comparison.reasons)
         if selected_format_mismatch or guardrail_reason:
             rejection_reason = selected_format_mismatch or str(guardrail_reason)
             details = add_rule_details(match_details(comp, None, 'equivalent'), rule)
@@ -761,12 +902,20 @@ def run_matching(
         stale_price = stale_search_price(selected)
         if selected_material_mismatch and status == 'auto_matched':
             status = 'manual_review'
+        if selected_ontology_comparison.status == 'alternative':
+            status = 'manual_review'
+        elif selected_ontology_comparison.unknowns and status == 'auto_matched':
+            status = 'manual_review'
         if no_search_price:
             status = 'manual_review'
         elif (ambiguous_search_price or stale_price) and status == 'auto_matched':
             status = 'manual_review'
         details = add_rule_details(match_details(comp, selected, 'equivalent'), rule)
         details.update(llm_common)
+        details.update(ontology_details(selected_ontology_comparison))
+        if selected_ontology_comparison.status == 'alternative':
+            details['ontology_material_alternative'] = 1
+            summary['ontology_alternatives'] += 1
         evidence = (
             f"LLM equivalence confidence {confidence:.3f}; rule similarity {rule['confidence']:.3f} ({rule['status']}); "
             f"type={result.product_type}; reason={result.reason}; match_type=equivalent"
@@ -775,6 +924,14 @@ def run_matching(
             evidence += '; accessory guardrail ' + str(llm_common['llm_guardrail_reason'])
         if selected_material_mismatch:
             evidence += f'; explicit surface-material mismatch: {selected_material_mismatch}; auto-match blocked'
+        if selected_ontology_comparison.status == 'alternative':
+            evidence += '; ontology material alternative: ' + '; '.join(selected_ontology_comparison.reasons) + '; manual review required'
+        if ontology_alternative_override:
+            evidence += '; ontology preferred explicit material alternative over unspecified-material candidate'
+        if selected_ontology_comparison.notes:
+            evidence += '; ' + '; '.join(selected_ontology_comparison.notes)
+        if selected_ontology_comparison.unknowns:
+            evidence += '; ontology exact-required attribute unknown: ' + '/'.join(selected_ontology_comparison.unknowns) + '; auto-match blocked'
         if no_search_price:
             evidence += '; search result had no price, forced manual review'
         if ambiguous_search_price:
