@@ -1,0 +1,103 @@
+{
+  "artifact_type": "jev_optimized_shadow_final_summary",
+  "model": "typesafe/jev-1.14",
+  "protocol": "One optimization round. Variants were compared on the 13 tuning rows only; pairwise_unknown_v4 was selected; held_out was evaluated exactly once and no further optimization was performed.",
+  "selected_variant": "pairwise_unknown_v4",
+  "production_changed": false,
+  "tuning_in_sample": {
+    "strict_correct": 13,
+    "total": 13,
+    "incorrect": []
+  },
+  "held_out_final": {
+    "strict_correct": 12,
+    "total": 12,
+    "incorrect": []
+  },
+  "combined_not_independent": {
+    "strict_correct": 25,
+    "total": 25,
+    "incorrect": []
+  },
+  "accepted_correct": {
+    "correct": 11,
+    "total": 11
+  },
+  "gaps_correct": {
+    "correct": 10,
+    "total": 10
+  },
+  "material_alternatives_correct": {
+    "correct": 4,
+    "total": 4
+  },
+  "material_alternatives_auto_matched": 0,
+  "auto_precision": {
+    "correct": 8,
+    "total": 8,
+    "rows": [
+      "MT01",
+      "MT09",
+      "MT17",
+      "MT19",
+      "MT02",
+      "MT11",
+      "MT18",
+      "MT22"
+    ]
+  },
+  "usage": {
+    "cost": 0.0009855719999999999,
+    "input_tokens": 23466,
+    "output_tokens": 1192
+  },
+  "judged_rows": 22,
+  "cost_per_judged_row": 4.4798727272727264e-05,
+  "cost_per_evaluation_row_including_deterministic_prefilters": 3.942288e-05,
+  "deepseek_pass4_comparison": {
+    "overall": {
+      "strict_correct": 24,
+      "total": 25
+    },
+    "tuning": {
+      "strict_correct": 12,
+      "total": 13
+    },
+    "held_out": {
+      "strict_correct": 12,
+      "total": 12
+    },
+    "accepted_correct": {
+      "correct": 11,
+      "total": 11
+    },
+    "gaps_correct": {
+      "correct": 9,
+      "total": 10
+    },
+    "material_alternatives_correct": {
+      "correct": 4,
+      "total": 4
+    },
+    "auto_precision": {
+      "correct": 5,
+      "total": 5
+    },
+    "cost": 0.0010206016,
+    "judged_rows": 21,
+    "cost_per_judged_row": 4.860007619047619e-05,
+    "cost_per_evaluation_row_including_deterministic_prefilters": 4.0824064e-05
+  },
+  "caveats": [
+    "Tuning rows are in-sample and are not evidence of generalization.",
+    "Material-alternative correctness depends on the deterministic fallback/guard; Jev usually selected no_equivalent for explicit material conflicts, as desired for equivalence classification.",
+    "The scorer is a production-like shadow approximation, not a production matcher replay.",
+    "MT15, MT20, and MT25 had no saved judge input because deterministic prefiltering resolved them; they were counted as no_match."
+  ],
+  "source_artifacts": {
+    "tuning": "data/evals/jev_opt_tuning_pairwise_unknown_v4_20261205.json",
+    "tuning_scored": "data/evals/jev_opt_scored_tuning_pairwise_unknown_v4_20261205.json",
+    "held_out": "data/evals/jev_opt_held_out_final_pairwise_unknown_v4_20261205.json",
+    "held_out_scored": "data/evals/jev_opt_scored_held_out_final_pairwise_unknown_v4_20261205.json"
+  }
+}

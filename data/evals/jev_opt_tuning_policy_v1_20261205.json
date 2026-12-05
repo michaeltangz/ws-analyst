@@ -1,0 +1,390 @@
+{
+  "model": "typesafe/jev-1.14",
+  "run_label": "policy_v1",
+  "variant": "policy_v1",
+  "evaluation_group": "tuning",
+  "source_inputs": "data/m5_replay/pass1",
+  "rows": [
+    {
+      "sample_id": "MT01",
+      "competitor_product": "OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html",
+      "jev_status": "ok",
+      "choice": "c74",
+      "selected_name": "ws packaging tape clear 48mm x 100m",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-packaging-tape-clear-48mm-x-100m/W2892246.html",
+      "selected_product_code": "W2892246",
+      "selected_probability": 0.87,
+      "confidence": 0.83,
+      "probabilities": {
+        "no_equivalent": 0.01,
+        "c75": 0.1,
+        "c74": 0.87,
+        "c27": 0.02
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 904,
+        "output_tokens": 57,
+        "cost": 3.7968e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.7968e-05,
+          "upstream_inference_prompt_cost": 3.7968e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512282-1yO7uuUxlWdHbPS0KRd0"
+    },
+    {
+      "sample_id": "MT03",
+      "competitor_product": "OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-15mm-12-pack/W2213332.html",
+      "jev_status": "ok",
+      "choice": "c41",
+      "selected_name": "ws foldback clips 15mm 12 pack",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-15mm-12-pack/W2213332.html",
+      "selected_product_code": "W2213332",
+      "selected_probability": 0.7,
+      "confidence": 0.6,
+      "probabilities": {
+        "no_equivalent": 0.3,
+        "c41": 0.7,
+        "c88": 0,
+        "c42": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "unknown",
+      "usage": {
+        "input_tokens": 927,
+        "output_tokens": 57,
+        "cost": 3.8934e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.8934e-05,
+          "upstream_inference_prompt_cost": 3.8934e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512282-WuOl0gMCgO02x2qgqVVz"
+    },
+    {
+      "sample_id": "MT04",
+      "competitor_product": "OfficeMax Hot Paper Cups Double Wall 400ml, Carton of 500",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 1,
+        "c90": 0,
+        "c92": 0,
+        "c89": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 867,
+        "output_tokens": 58,
+        "cost": 3.6414e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.6414e-05,
+          "upstream_inference_prompt_cost": 3.6414e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512283-iqPqioyaHuVgZj5hkkpm"
+    },
+    {
+      "sample_id": "MT07",
+      "competitor_product": "OfficeMax Memo Cube Refill 97x97mm Full Size White",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.99,
+      "confidence": 0.99,
+      "probabilities": {
+        "no_equivalent": 0.99,
+        "c82": 0.01,
+        "c85": 0,
+        "c84": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 805,
+        "output_tokens": 58,
+        "cost": 3.381e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.381e-05,
+          "upstream_inference_prompt_cost": 3.381e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512283-dT1BXg3pNCdo5D9yFELB"
+    },
+    {
+      "sample_id": "MT08",
+      "competitor_product": "OfficeMax Memo Cube Holder Complete 97x97mm Full Size Pastel Colours",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.97,
+      "confidence": 0.96,
+      "probabilities": {
+        "no_equivalent": 0.97,
+        "c82": 0.03,
+        "c85": 0,
+        "c84": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 810,
+        "output_tokens": 58,
+        "cost": 3.402e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.402e-05,
+          "upstream_inference_prompt_cost": 3.402e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512284-Per0nFaq15npGZaZbwcw"
+    },
+    {
+      "sample_id": "MT09",
+      "competitor_product": "OfficeMax Metal Foldback Clip 41mm Black/Silver, Box of 12",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-41mm-black-6-pack/W2213330.html",
+      "jev_status": "ok",
+      "choice": "c44",
+      "selected_name": "ws foldback clips 41mm black 6 pack",
+      "selected_url": "https://www.warehousestationery.co.nz/p/ws-foldback-clips-41mm-black-6-pack/W2213330.html",
+      "selected_product_code": "W2213330",
+      "selected_probability": 0.73,
+      "confidence": 0.64,
+      "probabilities": {
+        "no_equivalent": 0.27,
+        "c44": 0.73,
+        "c88": 0,
+        "c42": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "unknown",
+      "usage": {
+        "input_tokens": 932,
+        "output_tokens": 57,
+        "cost": 3.9144e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.9144e-05,
+          "upstream_inference_prompt_cost": 3.9144e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512284-UvvwAW6g9qjqbJA434UA"
+    },
+    {
+      "sample_id": "MT14",
+      "competitor_product": "OfficeMax Dated Year Planner Double Sided Laminated 990x700mm 2027",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/ws-2027-wall-planner-1000x700mm/W3068189.html",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.81,
+      "confidence": 0.75,
+      "probabilities": {
+        "no_equivalent": 0.81,
+        "c106": 0.18,
+        "c107": 0,
+        "c109": 0.01
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 943,
+        "output_tokens": 61,
+        "cost": 3.9606e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.9606e-05,
+          "upstream_inference_prompt_cost": 3.9606e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512285-eSO5gLHpYCc1bJ9mP6JN"
+    },
+    {
+      "sample_id": "MT15",
+      "competitor_product": "OfficeMax A4 200gsm 10 Assorted Colours Premium Coloured Card Paper, Pack of 100",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "not_judged_deterministic_prefilter"
+    },
+    {
+      "sample_id": "MT16",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 1200 x 1500mm",
+      "truth_class": "different_material_alternative",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1200-x-1500mm/W2250904.html",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.99,
+      "confidence": 0.98,
+      "probabilities": {
+        "no_equivalent": 0.99,
+        "c122": 0,
+        "c123": 0.01
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 848,
+        "output_tokens": 51,
+        "cost": 3.5616e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.5616e-05,
+          "upstream_inference_prompt_cost": 3.5616e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512285-e4oRZDFEpN6vVf3xpBYX"
+    },
+    {
+      "sample_id": "MT17",
+      "competitor_product": "OfficeMax Porcelain Whiteboard Magnetic 1200 x 1800mm",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1800-x-1200mm/W2249967.html",
+      "jev_status": "ok",
+      "choice": "c126",
+      "selected_name": "boyd visuals porcelain whiteboard 1800 x 1200mm",
+      "selected_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-1800-x-1200mm/W2249967.html",
+      "selected_product_code": "W2249967",
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 0,
+        "c126": 1,
+        "c129": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 849,
+        "output_tokens": 51,
+        "cost": 3.5658e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.5658e-05,
+          "upstream_inference_prompt_cost": 3.5658e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512286-Vg9fELtFCij3QR1ApzsD"
+    },
+    {
+      "sample_id": "MT19",
+      "competitor_product": "OfficeMax Porcelain Whiteboard Magnetic 600 x 900mm",
+      "truth_class": "accepted_equivalent",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-600mm/W2216811.html",
+      "jev_status": "ok",
+      "choice": "c38",
+      "selected_name": "Boyd Visuals Porcelain Whiteboard 900 x 600mm",
+      "selected_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-600mm/W2216811.html",
+      "selected_product_code": "W2216811",
+      "selected_probability": 1.0,
+      "confidence": 1,
+      "probabilities": {
+        "no_equivalent": 0,
+        "c38": 1,
+        "c46": 0,
+        "c67": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": "compatible",
+      "usage": {
+        "input_tokens": 934,
+        "output_tokens": 57,
+        "cost": 3.9228e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 3.9228e-05,
+          "upstream_inference_prompt_cost": 3.9228e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512286-oTtKlGUssVTrXqXqnn1o"
+    },
+    {
+      "sample_id": "MT20",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 300 x 450mm",
+      "truth_class": "confirmed_gap",
+      "truth_url": "",
+      "jev_status": "not_judged_deterministic_prefilter"
+    },
+    {
+      "sample_id": "MT23",
+      "competitor_product": "OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm",
+      "truth_class": "different_material_alternative",
+      "truth_url": "https://www.warehousestationery.co.nz/p/boyd-visuals-porcelain-whiteboard-900-x-600mm/W2216811.html",
+      "jev_status": "ok",
+      "choice": "no_equivalent",
+      "selected_name": null,
+      "selected_url": null,
+      "selected_product_code": null,
+      "selected_probability": 0.94,
+      "confidence": 0.92,
+      "probabilities": {
+        "no_equivalent": 0.94,
+        "c46": 0.03,
+        "c135": 0.03,
+        "c38": 0
+      },
+      "material_mismatch": false,
+      "ontology_status_selected": null,
+      "usage": {
+        "input_tokens": 971,
+        "output_tokens": 59,
+        "cost": 4.0782e-05,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 4.0782e-05,
+          "upstream_inference_prompt_cost": 4.0782e-05,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "response_id": "gen-dec-1796512287-UfQgOkVEW7h3T4hq4FOa"
+    }
+  ],
+  "usage": {
+    "cost": 0.00041118,
+    "input_tokens": 9790,
+    "output_tokens": 624
+  },
+  "note": "Optimized compact shadow classification only. No production matcher, retrieval, prompts, or thresholds changed."
+}
