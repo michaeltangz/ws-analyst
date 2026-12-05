@@ -1,0 +1,758 @@
+{
+  "method": "corrected labels 2026-12-05; frozen tuning/held-out split; accepted exact product, gap no_match, DMA manual exact product",
+  "before": {
+    "1": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            6,
+            6
+          ],
+          "coded_accuracy": [
+            6,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            3,
+            5
+          ],
+          "dma_correct": 0,
+          "dma_total": 2,
+          "dma_no_match": 1,
+          "dma_wrong": 1,
+          "dma_auto": 0,
+          "strict": [
+            9,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            5,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            2,
+            5
+          ],
+          "dma_correct": 0,
+          "dma_total": 2,
+          "dma_no_match": 2,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            7,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [
+          {
+            "sid": "MT07",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216910",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT08",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216204",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT16",
+            "class": "different_material_alternative",
+            "truth": "W2250904",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT23",
+            "class": "different_material_alternative",
+            "truth": "W2216811",
+            "status": "manual_review",
+            "sel": "W2548804",
+            "correct": false,
+            "prod_correct": false
+          }
+        ],
+        "held_out": [
+          {
+            "sid": "MT10",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216204",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT13",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2927122",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT21",
+            "class": "different_material_alternative",
+            "truth": "W2249967",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT24",
+            "class": "different_material_alternative",
+            "truth": "W2216812",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT25",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2602876",
+            "correct": false,
+            "prod_correct": false
+          }
+        ]
+      },
+      "llm_usage": {
+        "requests": 26,
+        "cost": 0.0011849904,
+        "tokens": 106118
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 124,
+        "ws_products_after_dedupe": 124,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 12,
+        "no_match": 8,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 17,
+        "llm_judged": 25,
+        "llm_errors": 0,
+        "llm_rejected": 8,
+        "format_rejected": 0
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_stability_pass1_run_41.json"
+    },
+    "2": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            6,
+            6
+          ],
+          "coded_accuracy": [
+            6,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            3,
+            5
+          ],
+          "dma_correct": 0,
+          "dma_total": 2,
+          "dma_no_match": 1,
+          "dma_wrong": 1,
+          "dma_auto": 0,
+          "strict": [
+            9,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            6,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            2,
+            5
+          ],
+          "dma_correct": 1,
+          "dma_total": 2,
+          "dma_no_match": 1,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            8,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [
+          {
+            "sid": "MT07",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216910",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT08",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216204",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT16",
+            "class": "different_material_alternative",
+            "truth": "W2250904",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT23",
+            "class": "different_material_alternative",
+            "truth": "W2216811",
+            "status": "manual_review",
+            "sel": "W2548804",
+            "correct": false,
+            "prod_correct": false
+          }
+        ],
+        "held_out": [
+          {
+            "sid": "MT10",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216204",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT13",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2213352",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT24",
+            "class": "different_material_alternative",
+            "truth": "W2216812",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT25",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2602876",
+            "correct": false,
+            "prod_correct": false
+          }
+        ]
+      },
+      "llm_usage": {
+        "requests": 26,
+        "cost": 0.001227304,
+        "tokens": 104908
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 124,
+        "ws_products_after_dedupe": 124,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 13,
+        "no_match": 7,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 18,
+        "llm_judged": 25,
+        "llm_errors": 0,
+        "llm_rejected": 7,
+        "format_rejected": 0
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_stability_pass2_run_41.json"
+    },
+    "3": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            6,
+            6
+          ],
+          "coded_accuracy": [
+            7,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            3,
+            5
+          ],
+          "dma_correct": 1,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 1,
+          "dma_auto": 0,
+          "strict": [
+            10,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            5,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            3,
+            5
+          ],
+          "dma_correct": 0,
+          "dma_total": 2,
+          "dma_no_match": 1,
+          "dma_wrong": 1,
+          "dma_auto": 0,
+          "strict": [
+            8,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [
+          {
+            "sid": "MT07",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216910",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT08",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2216204",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT23",
+            "class": "different_material_alternative",
+            "truth": "W2216811",
+            "status": "manual_review",
+            "sel": "W2548804",
+            "correct": false,
+            "prod_correct": false
+          }
+        ],
+        "held_out": [
+          {
+            "sid": "MT13",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2213352",
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT21",
+            "class": "different_material_alternative",
+            "truth": "W2249967",
+            "status": "manual_review",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT24",
+            "class": "different_material_alternative",
+            "truth": "W2216812",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          },
+          {
+            "sid": "MT25",
+            "class": "confirmed_gap",
+            "truth": null,
+            "status": "manual_review",
+            "sel": "W2602876",
+            "correct": false,
+            "prod_correct": false
+          }
+        ]
+      },
+      "llm_usage": {
+        "requests": 25,
+        "cost": 0.001173032,
+        "tokens": 90989
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 124,
+        "ws_products_after_dedupe": 124,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 13,
+        "no_match": 7,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 17,
+        "llm_judged": 25,
+        "llm_errors": 1,
+        "llm_rejected": 7,
+        "format_rejected": 0
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_stability_pass3_run_41.json"
+    }
+  },
+  "after": {
+    "1": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            6,
+            6
+          ],
+          "coded_accuracy": [
+            8,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            13,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            7,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            12,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [],
+        "held_out": []
+      },
+      "llm_usage": {
+        "requests": 20,
+        "tokens": 63874,
+        "cost": 0.0010741392
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 128,
+        "ws_products_after_dedupe": 128,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 10,
+        "no_match": 10,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 13,
+        "llm_judged": 19,
+        "llm_errors": 0,
+        "llm_rejected": 6,
+        "format_rejected": 6,
+        "ontology_assignments": 82,
+        "ontology_rejected": 6,
+        "ontology_alternatives": 4
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_m5_ontology_pass1_run_41.json"
+    },
+    "2": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            5,
+            6
+          ],
+          "coded_accuracy": [
+            7,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            12,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            7,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            12,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [
+          {
+            "sid": "MT14",
+            "class": "accepted_equivalent",
+            "truth": "W3068189",
+            "status": "no_match",
+            "sel": null,
+            "correct": false,
+            "prod_correct": false
+          }
+        ],
+        "held_out": []
+      },
+      "llm_usage": {
+        "requests": 19,
+        "tokens": 67341,
+        "cost": 0.0009203472
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 128,
+        "ws_products_after_dedupe": 128,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 9,
+        "no_match": 11,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 12,
+        "llm_judged": 19,
+        "llm_errors": 0,
+        "llm_rejected": 7,
+        "format_rejected": 6,
+        "ontology_assignments": 82,
+        "ontology_rejected": 6,
+        "ontology_alternatives": 4
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_m5_ontology_pass2_run_41.json"
+    },
+    "3": {
+      "metrics": {
+        "tuning": {
+          "accepted_accuracy": [
+            6,
+            6
+          ],
+          "coded_accuracy": [
+            8,
+            8
+          ],
+          "auto_precision": [
+            2,
+            2
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            13,
+            13
+          ]
+        },
+        "held_out": {
+          "accepted_accuracy": [
+            5,
+            5
+          ],
+          "coded_accuracy": [
+            7,
+            7
+          ],
+          "auto_precision": [
+            3,
+            3
+          ],
+          "gaps": [
+            5,
+            5
+          ],
+          "dma_correct": 2,
+          "dma_total": 2,
+          "dma_no_match": 0,
+          "dma_wrong": 0,
+          "dma_auto": 0,
+          "strict": [
+            12,
+            12
+          ]
+        }
+      },
+      "errors": {
+        "tuning": [],
+        "held_out": []
+      },
+      "llm_usage": {
+        "requests": 19,
+        "tokens": 62688,
+        "cost": 0.0010082224
+      },
+      "summary": {
+        "competitor_products": 25,
+        "ws_products": 128,
+        "ws_products_after_dedupe": 128,
+        "inserted": 25,
+        "auto_matched": 5,
+        "manual_review": 10,
+        "no_match": 10,
+        "no_ws_source": 0,
+        "identical": 0,
+        "equivalent": 25,
+        "house_brand_segment": 13,
+        "llm_judged": 19,
+        "llm_errors": 0,
+        "llm_rejected": 6,
+        "format_rejected": 6,
+        "ontology_assignments": 82,
+        "ontology_rejected": 6,
+        "ontology_alternatives": 4
+      },
+      "path": "/home/analyst/ws-analyst/data/evals/matcher_m5_ontology_pass3_run_41.json"
+    }
+  }
+}
