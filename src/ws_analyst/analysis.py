@@ -666,6 +666,10 @@ def money(value: float | None) -> str:
     return 'n/a' if value is None else f'${value:.2f}'
 
 
+def money_inc_gst(value: float | None) -> str:
+    return 'n/a' if value is None else f'${value:.2f} inc GST'
+
+
 def plain_number(value: float | None, digits: int = 4) -> str:
     if value is None:
         return 'n/a'
@@ -873,20 +877,20 @@ def render_promotions_table(products: list[dict[str, Any]]) -> str:
     verified_discounts = any(item.get('discount_percent') is not None or item.get('regular_price') is not None for item in products)
     if verified_discounts:
         lines = [
-            '| Surface | Position | Product | Promotion evidence | Current price incl. GST | Was price incl. GST | Verified % off |',
+            '| Surface | Position | Product | Promotion evidence | Current price inc GST | Was price inc GST | Verified % off |',
             '|---|---:|---|---|---:|---:|---:|',
         ]
     else:
         lines = [
-            '| Surface | Position | Product | Promotion evidence | Current price incl. GST |',
+            '| Surface | Position | Product | Promotion evidence | Current price inc GST |',
             '|---|---:|---|---|---:|',
         ]
     for item in products:
         product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
         label = item.get('promo_label') or item.get('promo_text') or 'promoted placement'
-        prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money(item.get('sale_price'))} |"
+        prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money_inc_gst(item.get('sale_price'))} |"
         if verified_discounts:
-            prefix += f" {money(item.get('regular_price'))} | " + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%") + ' |'
+            prefix += f" {money_inc_gst(item.get('regular_price'))} | " + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%") + ' |'
         lines.append(prefix)
     return '\n'.join(lines)
 
@@ -903,7 +907,7 @@ def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
                 'but no genuine was/now price or explicit percentage discount; inc-GST versus ex-GST representations are not discounts.')
     lines = ['**Deepest verified discounts this week:**']
     for item in deepest[:5]:
-        lines.append(f"- {md_link(item['product'], item.get('competitor_url'))} — {money(item.get('regular_price'))} → {money(item.get('sale_price'))} ({item['discount_percent']:.1f}% off)")
+        lines.append(f"- {md_link(item['product'], item.get('competitor_url'))} — {money_inc_gst(item.get('regular_price'))} → {money_inc_gst(item.get('sale_price'))} ({item['discount_percent']:.1f}% off)")
     return '\n'.join(lines)
 
 
@@ -1343,22 +1347,40 @@ def validate_brief_content(text: str, analysis: dict[str, Any]) -> list[str]:
     if not re.search(r'^\*?\*?Prepared by:\*?\*?\s*' + re.escape(PREPARED_BY) + r'\s*$', text, re.M):
         errors.append('prepared_by missing or incorrect')
     first = text.split('## 1. What competitors are pushing', 1)[-1].split('## 2.', 1)[0]
+    promoted_match = re.search(
+        r'^###\s+1b\.\s+Promoted products\s*\n(.*?)(?=^##\s+2\.|\Z)',
+        first,
+        re.I | re.M | re.S,
+    )
+    promoted_section = promoted_match.group(1) if promoted_match else ''
+    pushed_rows = [ln for ln in promoted_section.splitlines() if ln.startswith('|')]
+
     def push_display_names(item: dict[str, Any]) -> list[str]:
         product = item.get('product') or ''
         return list(dict.fromkeys(x for x in (product, campaign_display_name(product)) if x))
 
+    pushed_products = [
+        x for x in analysis.get('promotion_pushes', [])
+        if x.get('item_type') != 'campaign'
+    ]
     missing_pushes = [
-        x['product'] for x in analysis.get('promotion_pushes', [])
-        if x.get('product') and not any(name in first for name in push_display_names(x))
+        x['product'] for x in pushed_products
+        if x.get('product') and not any(
+            name in row
+            for row in pushed_rows
+            for name in push_display_names(x)
+        )
     ]
     if missing_pushes:
         errors.append(f'missing pushed items: {len(missing_pushes)}')
-    for item in analysis.get('promotion_pushes', []):
+    for item in pushed_products:
         product = item.get('product')
         names = push_display_names(item)
-        if not product or not any(name in first for name in names):
+        if not product:
             continue
-        line = next((ln for ln in first.splitlines() if any(name in ln for name in names)), '')
+        line = next((ln for ln in pushed_rows if any(name in ln for name in names)), '')
+        if not line:
+            continue
         required_values = []
         if item.get('regular_price') is not None:
             required_values.append(('regular', f"${item['regular_price']:.2f}"))

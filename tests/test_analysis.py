@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from ws_analyst.analysis import BriefProse, CitedProseText, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_format, validate_writer_prose_payload, writer_facts, deterministic_count_facts
+from ws_analyst.analysis import BriefProse, CitedProseText, merged_promotion_pushes, normalize_category, render_deterministic_brief, seasonal, unit_label, validate_brief_content, validate_brief_format, validate_writer_prose_payload, writer_facts, deterministic_count_facts
 from ws_analyst.db import create_run, init_db, insert_promotion, upsert_retailers
 
 
@@ -181,7 +181,33 @@ class AnalysisTests(unittest.TestCase):
         self.assertIsNotNone(prose)
         self.assertEqual(errors, [])
 
-    def test_deterministic_promotion_table_uses_incl_gst_and_no_false_discount(self):
+    def test_run46_pushed_item_validation_uses_only_promoted_product_rows(self):
+        text = (Path(__file__).parent / 'fixtures' / 'run46_weekly_brief_invalid.md').read_text(encoding='utf-8')
+        rows = [
+            ('OfficeMax Memo Cube Refill 97x97mm Half Size Pastel Colours', 4.82, 'https://www.officemax.co.nz/Office-Products/Sticky-Notes-Flags-Tabs/Sticky-Notes/OfficeMax-Memo-Cube-Refill-97x97mm-Half-Size-Pastel-Colours-2218550'),
+            ('OfficeMax Metal Foldback Clip 15mm Black/Silver, Box of 12', 1.94, 'https://www.officemax.co.nz/Office-Products/Clips-Rubber-Bands/Fasteners/OfficeMax-Foldback-Clips-15mm-Box-of-12-1294059'),
+            ('OfficeMax Porcelain Whiteboard Magnetic 900 x 1200mm', 243.79, 'https://www.officemax.co.nz/Office-Products/Whiteboards-Meeting-Supplies/Porcelain-Whiteboards/OfficeMax-Porcelain-Magnetic-Whiteboard-915x1200mm-1457160'),
+            ('Dilmah Premium Tagless Tea Bags, Box of 200', 18.39, 'https://www.officemax.co.nz/Cafe-Catering-Supplies/Tea/Black-Tea/Dilmah-Premium-Tagless-Tea-Bags-Box-of-200-2259486'),
+            ("Griffin's Chocolate Thins Biscuits 180g", 4.82, 'https://www.officemax.co.nz/Cafe-Catering-Supplies/Food-Snacks/Sweet-Biscuits/Griffins-Chocolate-Thins-Biscuits-180g-2559803'),
+            ('Livi Impressa Ultra Premium Slimfold Hand Towels 2 Ply 3355 200 Sheets, Carton of 16 Packs', 78.76, 'https://www.officemax.co.nz/Cleaning-Hygiene-Supplies/Bathroom-Supplies/Paper-Hand-Towels/Livi-Impressa-Ultra-Premium-Slimfold-Hand-Towels-2-Ply-3350-Carton-of-16-2534282'),
+        ]
+        analysis = {
+            'week_of_label': '7 December 2026 (Pacific/Auckland; run date 10 December 2026)',
+            'promotion_pushes': [
+                {'product': product, 'sale_price': price, 'competitor_url': url, 'item_type': 'product'}
+                for product, price, url in rows
+            ],
+            'deepest_discounts_this_week': [],
+            'different_material_alternatives': [],
+            'needs_checking': [],
+        }
+        self.assertEqual(validate_brief_content(text, analysis), [])
+
+        corrupted = text.replace('| Promo | $4.82 |', '| Promo | $9.99 |', 1)
+        errors = validate_brief_content(corrupted, analysis)
+        self.assertTrue(any('wrong pushed-item price for OfficeMax Memo Cube Refill' in error for error in errors), errors)
+
+    def test_deterministic_promotion_table_uses_inc_gst_and_no_false_discount(self):
         analysis = {
             'week_of_label': '23 November 2026 (Pacific/Auckland; run date 28 November 2026)',
             'run_id': 18,
@@ -201,7 +227,8 @@ class AnalysisTests(unittest.TestCase):
         }
         prose = BriefProse(summary_sentences=[CitedProseText(text='Qualitative summary.', fact_ids=['PC1'])], recommendations=[CitedProseText(text='Review pricing.', fact_ids=['PG1']), CitedProseText(text='Check gaps.', fact_ids=['CG1']), CitedProseText(text='Resolve reviews.', fact_ids=['NC1'])])
         text = render_deterministic_brief(analysis, prose)
-        self.assertIn('| promotions page | n/a | [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 |', text)
+        self.assertIn('| promotions page | n/a | [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 inc GST |', text)
+        self.assertIn('Current price inc GST', text)
         self.assertIn('Was/% off columns are omitted', text)
         self.assertIn('none verified', text)
         self.assertEqual(validate_brief_format(text), [])
