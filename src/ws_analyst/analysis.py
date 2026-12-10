@@ -172,6 +172,7 @@ def campaign_capture_summaries(con: sqlite3.Connection, run_id: int, seasonal_fl
     summaries: list[dict[str, Any]] = []
     seasonal_excluded = bool(seasonal_flags) and 'black_friday_christmas' in seasonal_flags
     for page in pages:
+        compliance_excluded = 'productsearch=specialsondiaries' in ((page['canonical_url'] or '') + ' ' + (page['final_url'] or '')).lower()
         links = list(con.execute(
             '''
             SELECT * FROM campaign_product_links
@@ -181,6 +182,8 @@ def campaign_capture_summaries(con: sqlite3.Connection, run_id: int, seasonal_fl
             (run_id, page['id']),
         ))
         comparisons: list[dict[str, Any]] = []
+        if compliance_excluded:
+            links = []
         for link in links:
             if link['compare_status'] != 'compared' or not link['promotion_id']:
                 continue
@@ -223,8 +226,9 @@ def campaign_capture_summaries(con: sqlite3.Connection, run_id: int, seasonal_fl
             'final_url': page['final_url'],
             'homepage_surface': page['homepage_surface'],
             'homepage_position': page['homepage_position'],
-            'capture_status': page['capture_status'],
-            'skip_reason': page['skip_reason'],
+            'capture_status': 'skipped' if compliance_excluded else page['capture_status'],
+            'skip_reason': 'robots_disallowed — compliance incident; run data excluded' if compliance_excluded else page['skip_reason'],
+            'compliance_excluded': compliance_excluded,
             'products_captured': len(links),
             'new_unique': sum(1 for x in links if int(x['is_new_unique'] or 0)),
             'compared': sum(1 for x in links if x['compare_status'] == 'compared'),
@@ -245,6 +249,8 @@ def campaign_attributions_by_product_url(con: sqlite3.Connection, run_id: int) -
             FROM campaign_product_links l
             JOIN campaign_pages cp ON cp.id=l.campaign_page_id
             WHERE l.run_id=?
+              AND lower(COALESCE(cp.canonical_url,'')) NOT LIKE '%productsearch=specialsondiaries%'
+              AND lower(COALESCE(cp.final_url,'')) NOT LIKE '%productsearch=specialsondiaries%'
             ORDER BY cp.campaign_order,cp.id,l.position_index
             ''',
             (run_id,),
@@ -272,7 +278,7 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
     rows = list(con.execute(
         '''SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,
                    promo_text,promo_label,surface,position_index,evidence_text
-            FROM promotions ''' + where + ''' ORDER BY run_id,id''',
+            FROM promotions ''' + where + (''' AND ''' if run_id is not None else '''WHERE ''') + '''lower(COALESCE(source_page_url,'')) NOT LIKE '%productsearch=specialsondiaries%' ORDER BY run_id,id''',
         params,
     ))
     merged: dict[str, dict[str, Any]] = {}

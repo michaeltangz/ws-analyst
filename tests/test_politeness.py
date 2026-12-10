@@ -26,3 +26,14 @@ Sitemap: https://www.warehousestationery.co.nz/sitemap_index.xml
 
 if __name__ == '__main__':
     unittest.main()
+
+class OfficeMaxRobotsRegressionTests(unittest.TestCase):
+    def test_blank_lines_do_not_orphan_internal_search_rules(self):
+        robots = Path('data/browser_workspaces/run_1_officemax/.browser-use/cells/0001.txt').read_text()
+        for url in [
+            'https://www.officemax.co.nz/Search?ProductSearch=specialsondiaries',
+            'https://www.officemax.co.nz/search?ProductSearch=anything',
+        ]:
+            self.assertTrue(wildcard_robots_disallowed(robots, url), url)
+        self.assertTrue(wildcard_robots_disallowed(robots, 'https://www.officemax.co.nz/edpac-officemax'))
+        self.assertFalse(wildcard_robots_disallowed(robots, 'https://www.officemax.co.nz/promotions'))

@@ -52,8 +52,10 @@ def robots_groups(robots_text: str) -> list[tuple[list[str], list[tuple[str, str
         rules_started = False
 
     for raw in robots_text.splitlines():
+        # Blank lines do not end a group unless a new User-agent starts one. OfficeMax
+        # uses blank/comment lines inside the wildcard group; treating them as group
+        # separators orphans important internal-search Disallow rules.
         if not raw.strip():
-            flush()
             continue
         line = raw.split('#', 1)[0].strip()
         if not line:

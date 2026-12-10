@@ -308,3 +308,60 @@ class CampaignCaptureTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class Run46CardFixtureTests(unittest.TestCase):
+    def test_override_ribbons_and_quantity_breaks(self):
+        from ws_analyst.campaigns import parse_campaign_product_cards
+        html = Path('data/manual/extraction_evidence/run_46/campaign_05_buy_2_identical_and_save_on_selected_diaries_cal.html').read_text(errors='ignore')
+        rows = parse_campaign_product_cards(html, 'https://www.officemax.co.nz/Search?ProductSearch=specialsondiaries')
+        row = rows[1]
+        self.assertEqual(row['promo_label'], 'MULTI-BUY OFFER')
+        self.assertIn('Multi Buy 2+', row['promo_text'])
+        self.assertIn('Multi Buy 2+ $2.75 inc GST / $2.39 ex GST each', row['discount_text'])
+        self.assertIsNone(row['regular_price'])
+
+    def test_freebie_hotprice_and_promo_ribbon_labels(self):
+        from ws_analyst.campaigns import parse_campaign_product_cards
+        cafe = Path('data/manual/extraction_evidence/run_46/campaign_01_cafe_catering_deals.html').read_text(errors='ignore')
+        rows = parse_campaign_product_cards(cafe, 'https://www.officemax.co.nz/promotions?cat=cafe-catering')
+        self.assertEqual(rows[2]['promo_label'], 'FREEBIE')
+        tableware = Path('data/manual/extraction_evidence/run_46/campaign_08_save_20_on_disposable_tableware_for_the_festive.html').read_text(errors='ignore')
+        rows = parse_campaign_product_cards(tableware, 'https://www.officemax.co.nz/disposable-tableware-specials')
+        self.assertEqual(rows[0]['promo_label'], 'HOT PRICE')
+        self.assertEqual(rows[4]['promo_label'], 'PROMO')
+
+class Run46PromotionsQuantityBreakTests(unittest.TestCase):
+    def test_tape_quantity_breaks_are_multibuy_not_was_now(self):
+        from ws_analyst.extraction import ExtractionResult, PromotionRecord, apply_card_quantity_breaks
+        html = Path('data/manual/extraction_evidence/run_46/promotions_page.html').read_text(errors='ignore')
+        result = ExtractionResult(retailer='OfficeMax', source_page_url='https://www.officemax.co.nz/promotions', promotions=[
+            PromotionRecord(product_name='Tape', product_url='https://www.officemax.co.nz/Packaging-Mailing/Packaging-Tapes-Dispensers/Medium-Duty-Tape-Clear/OfficeMax-Medium-Duty-Packaging-Tape-48mm-x-100m-Clear-1313835', sale_price=5.62, promo_label='PROMO', promo_text='PROMO', evidence_text='card')
+        ])
+        apply_card_quantity_breaks(result, html)
+        item = result.promotions[0]
+        self.assertIn('Multi Buy 6+ $4.01 inc GST / $3.49 ex GST each', item.discount_text)
+        self.assertIsNone(item.regular_price)
+        self.assertIsNone(item.discount_percent)
+
+class Run46ComplianceExclusionTests(unittest.TestCase):
+    def test_diaries_campaign_is_disclosed_and_excluded(self):
+        con = sqlite3.connect(':memory:')
+        con.row_factory = sqlite3.Row
+        init_db(con)
+        run_id = create_run(con, 'fixture')
+        retailer = upsert_retailers(con, {'officemax': {'name': 'OfficeMax', 'website': SITE, 'is_us': 0}})['officemax']
+        target = {
+            'url': 'https://www.officemax.co.nz/Search?ProductSearch=specialsondiaries',
+            'canonical_url': 'https://www.officemax.co.nz/Search?ProductSearch=specialsondiaries',
+            'name': 'Diaries campaign', 'surface': 'homepage_tile', 'position': 5, 'campaign_order': 5,
+        }
+        insert_campaign_page(con, run_id, retailer, None, target, target['url'], 'captured', None, 24)
+        from ws_analyst.analysis import campaign_capture_summaries
+        row = campaign_capture_summaries(con, run_id, [])[0]
+        self.assertEqual(row['capture_status'], 'skipped')
+        self.assertIn('compliance incident', row['skip_reason'])
+        self.assertEqual(row['products_captured'], 0)
+
+    def test_save_percent_ribbon_is_canonical(self):
+        from ws_analyst.extraction import canonical_ribbon_label
+        self.assertEqual(canonical_ribbon_label('/Themes/OMX/theme-client-updates/img/ribbons/Overrides_25_/Save25-ca1bf4f0-2109-47a0-afbf-c201671916ab.png'), 'SAVE 25%')

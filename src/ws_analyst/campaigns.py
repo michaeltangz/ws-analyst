@@ -11,6 +11,7 @@ from playwright.sync_api import sync_playwright
 
 from .db import insert_campaign_page, insert_page_visit
 from .placement import canonical_target_url, is_probable_product_url
+from .extraction import canonical_ribbon_label, quantity_breaks_from_block, quantity_break_text
 from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
 
 CAMPAIGN_TARGET_TYPES = {'promotion_category', 'category_or_campaign', 'search_or_campaign'}
@@ -143,16 +144,10 @@ def _price_from_block(block: str) -> float | None:
 
 
 def _ribbon_label(block: str) -> str | None:
-    ribbon = re.search(r'ribbons/([^"\'?>/]+)', block, re.IGNORECASE)
+    ribbon = re.search(r'<img[^>]+class=["\'][^"\']*product-ribbon-img[^"\']*["\'][^>]+src=["\']([^"\']+)', block, re.IGNORECASE)
     if not ribbon:
-        return None
-    stem = urllib.parse.unquote(Path(ribbon.group(1)).stem)
-    parts = stem.split('-')
-    if len(parts) > 1 and re.fullmatch(r'[A-Za-z0-9]{3,8}', parts[-1] or ''):
-        stem = '-'.join(parts[:-1])
-    label = re.sub(r'[-_]+', ' ', stem).strip()
-    label = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', label)
-    return label.upper() or None
+        ribbon = re.search(r'<img[^>]+src=["\']([^"\']*ribbons/[^"\']+)', block, re.IGNORECASE)
+    return canonical_ribbon_label(ribbon.group(1)) if ribbon else None
 
 
 def parse_campaign_product_cards(
@@ -178,6 +173,8 @@ def parse_campaign_product_cards(
         name = _title_from_block(block)
         if not product_url or not name or not is_probable_product_url(product_url):
             continue
+        ribbon_label = _ribbon_label(block)
+        quantity_text = quantity_break_text(quantity_breaks_from_block(block))
         rows.append({
             'product_name': name[:500],
             'product_url': product_url,
@@ -186,10 +183,10 @@ def parse_campaign_product_cards(
             'sku': product_code or None,
             'sale_price': _price_from_block(block),
             'regular_price': None,
-            'discount_text': None,
+            'discount_text': quantity_text,
             'discount_percent': None,
-            'promo_label': _ribbon_label(block) or 'CAMPAIGN PLACEMENT',
-            'promo_text': 'campaign product placement',
+            'promo_label': ribbon_label or 'CAMPAIGN PLACEMENT',
+            'promo_text': quantity_text or ribbon_label or 'CAMPAIGN PLACEMENT',
             'currency': 'NZD',
             'surface': 'category_promo',
             'position_index': index,

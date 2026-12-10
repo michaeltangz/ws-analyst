@@ -183,6 +183,46 @@ def close_money(a: float | None, b: float | None, tolerance: float = 0.011) -> b
     return a is not None and b is not None and abs(a - b) <= tolerance
 
 
+def canonical_ribbon_label(src: str) -> str | None:
+    filename = urllib.parse.unquote(urllib.parse.urlsplit(src).path.rsplit('/', 1)[-1])
+    stem = filename.rsplit('.', 1)[0]
+    stem = re.sub(r'-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$', '', stem)
+    key = re.sub(r'[-_\s]+', '', stem).lower()
+    if key.startswith('hotprice'): return 'HOT PRICE'
+    if key.startswith('multibuyoffer'): return 'MULTI-BUY OFFER'
+    if key.startswith('freebie'): return 'FREEBIE'
+    if key.startswith('clearance'): return 'CLEARANCE'
+    if key.startswith('promo'): return 'PROMO'
+    save = re.fullmatch(r'save(\d+)', key)
+    if save: return f'SAVE {save.group(1)}%'
+    label = re.sub(r'[-_]+', ' ', stem).strip()
+    label = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', label)
+    return label.upper() or None
+
+
+def quantity_breaks_from_block(block: str) -> list[dict[str, Any]]:
+    match = re.search(r'data-quantity-breaks="([^"]+)"', block, re.I | re.S)
+    if not match:
+        return []
+    import html as html_module, json
+    try:
+        rows = json.loads(html_module.unescape(match.group(1)))
+    except Exception:
+        return []
+    return [x for x in rows if isinstance(x, dict) and x.get('BreakRange')]
+
+
+def quantity_break_text(breaks: list[dict[str, Any]]) -> str | None:
+    if len(breaks) < 2:
+        return None
+    rows=[]
+    for row in breaks[1:]:
+        inc=row.get('NettPriceInc'); ex=row.get('NettPriceEx'); br=row.get('BreakRange')
+        if br and inc is not None and ex is not None:
+            rows.append(f"{br} ${float(inc):.2f} inc GST / ${float(ex):.2f} ex GST each")
+    return 'Multi Buy ' + '; '.join(rows) if rows else None
+
+
 def promo_ribbon_labels(html: str) -> list[str]:
     """Extract genuine primary-product ribbon labels from saved OfficeMax HTML."""
     labels: list[str] = []
@@ -191,16 +231,7 @@ def promo_ribbon_labels(html: str) -> list[str]:
     for src in re.findall(r'<img[^>]+class=["\'][^"\']*product-ribbon-img[^"\']*["\'][^>]+src=["\']([^"\']+)["\']', scope, re.I):
         filename = urllib.parse.unquote(urllib.parse.urlsplit(src).path.rsplit('/', 1)[-1])
         stem = filename.rsplit('.', 1)[0]
-        if stem.lower().startswith('hotprice'):
-            label = 'HOT PRICE'
-        elif stem.lower().startswith('multibuyoffer'):
-            label = 'Multi-buy offer'
-        elif stem.lower() == 'promo':
-            label = 'Promo'
-        elif stem.lower().startswith('clearance'):
-            label = 'Clearance'
-        else:
-            label = re.sub(r'[-_]+', ' ', stem).strip()
+        label = canonical_ribbon_label(src)
         if label and label not in labels:
             labels.append(label)
     return labels
@@ -295,6 +326,30 @@ def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[
         'promo_label': item.promo_label,
         'used_embedded_price': used_embedded,
     }
+
+
+def apply_card_quantity_breaks(result: ExtractionResult, html: str) -> None:
+    """Populate multi-buy mechanics from saved OfficeMax product-card data.
+
+    These are quantity promotions, never was/now prices.
+    """
+    starts=list(re.finditer(r'<div\b(?=[^>]*\bclass=["\'][^"\']*\bproduct\b)(?=[^>]*\bdata-role=["\']product["\'])[^>]*>',html or '',re.I))
+    blocks=[]
+    for i,m in enumerate(starts):
+        blocks.append(html[m.start():(starts[i+1].start() if i+1<len(starts) else len(html))])
+    for item in result.promotions:
+        code_match=re.search(r'-(\d{5,})(?:\.html?)?/?$',item.product_url or '')
+        if not code_match:
+            continue
+        code=code_match.group(1)
+        block=next((b for b in blocks if f'data-product-code="{code}"' in b[:2000]), '')
+        if not block:
+            continue
+        text=quantity_break_text(quantity_breaks_from_block(block))
+        if text and not item.discount_text:
+            item.discount_text=text
+            if item.promo_text and item.promo_text.strip().upper() in {'PROMO','HOT PRICE','MULTI-BUY OFFER','FREEBIE','CLEARANCE'}:
+                item.promo_text=text
 
 
 def product_link_priority(link: dict[str, str]) -> int:

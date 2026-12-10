@@ -13,7 +13,7 @@ from .campaigns import annotate_campaign_products, collect_campaign_pages, produ
 from .db import insert_campaign_product_link, insert_extraction_reject, insert_promotion, insert_service, update_promotion_product
 from .analysis import seasonal
 from .enrichment import upsert_jsonld_product
-from .extraction import extract_page_promotions
+from .extraction import extract_page_promotions, apply_card_quantity_breaks
 from .placement import homepage_promotion_rows, is_probable_product_url, load_placement_artifact
 from .matching import run_matching
 from .search_ws import (
@@ -98,6 +98,7 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
     output: dict[str, Any] = {'extraction_error': extraction_error}
     if extraction is None:
         raise RuntimeError(f'extraction failed: {extraction_error}')
+    apply_card_quantity_breaks(extraction, Path(page['html_path']).read_text(errors='ignore'))
     promotion_rows: list[dict[str, object]] = []
     for item in extraction.promotions:
         data = item.model_dump()
