@@ -184,6 +184,7 @@ def render_html(analysis, campaign_rows, markdown_path):
             if url:
                 capture_by_url[url] = item
     homepage_rows = []
+    homepage_fact_rows = []
     for item in sorted(homepage_items, key=lambda x: (0 if x.get('surface') == 'homepage_hero' else 1, x.get('position_index') or 999)):
         capture = capture_by_url.get(item.get('competitor_url') or '')
         if capture:
@@ -195,8 +196,14 @@ def render_html(analysis, campaign_rows, markdown_path):
             status = 'n/a — not a selected product-grid campaign' if item.get('surface') == 'homepage_hero' else 'not captured'
             found = 'n/a'
         homepage_rows.append(f'<tr><td>{esc(item.get("surface") or "")}</td><td class="num">{item.get("position_index") or ""}</td><td>{link(campaign_display_name(item.get("product")), item.get("competitor_url"))}</td><td>{link("target page", item.get("competitor_url"))}</td><td>{esc(status)}</td><td class="num">{found}</td></tr>')
+        homepage_fact_rows.append({
+            'surface': item.get('surface'), 'position_index': item.get('position_index'),
+            'name': campaign_display_name(item.get('product')), 'target_page': item.get('competitor_url'),
+            'capture_status': status, 'products_found': found,
+            'source': 'promotion_pushes homepage placement + campaign_capture_summaries',
+        })
     homepage_img, homepage_img_bytes = homepage_image_data_uri(Path(__file__).resolve().parents[1] / 'data' / 'run_46' / 'officemax')
-    facts = {'run_id': analysis['run_id'], 'price_gap_count': len(gaps), 'promoted_product_count': len(pushes), 'markdown_sha256': md_hash, 'homepage_thumbnail_bytes': homepage_img_bytes}
+    facts = {'run_id': analysis['run_id'], 'price_gap_count': len(gaps), 'promoted_product_count': len(pushes), 'markdown_sha256': md_hash, 'homepage_thumbnail_bytes': homepage_img_bytes, 'homepage_rows': homepage_fact_rows}
     return f'''<!doctype html><html><head><meta charset="utf-8"><title>Weekly competitive brief — run {analysis['run_id']}</title><style>
 body{{font-family:Arial,sans-serif;margin:32px;color:#1d2939;background:#fff}}h1{{margin-bottom:4px}}.meta,.note{{color:#667085}}.cards{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}}.card{{border:1px solid #d0d5dd;border-radius:10px;padding:14px;background:#f9fafb}}.card b{{font-size:24px}}.grid{{display:grid;grid-template-columns:1fr;gap:24px}}.panel{{border:1px solid #d0d5dd;border-radius:10px;padding:16px;overflow-x:auto}}table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid #eaecf0;padding:7px;text-align:left;vertical-align:top}}th{{background:#f2f4f7;cursor:pointer}}.num{{text-align:right}}.badge{{color:white;background:var(--badge);border-radius:12px;padding:2px 7px;font-size:11px;white-space:nowrap}}svg{{width:100%;height:auto}}.zero{{stroke:#98a2b3}}.dearer{{fill:#d92d20}}.cheaper{{fill:#079455}}.matched{{fill:#079455}}.nomatch{{fill:#f79009}}.notcompared{{fill:#98a2b3}}.promo{{fill:#175cd3}}.tick,.value,.axis{{font-size:11px;fill:#344054}}.axis{{font-weight:bold}}.homegrid{{display:grid;grid-template-columns:1.5fr .8fr;gap:16px}}.homeimg{{width:100%;border:1px solid #d0d5dd;border-radius:8px}}a{{color:#175cd3}}.warning{{border-left:4px solid #f79009;background:#fffaeb;padding:10px;margin:14px 0}}
 </style></head><body>
