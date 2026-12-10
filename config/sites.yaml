@@ -84,6 +84,7 @@ matching:
 ws_candidates:
   slow_min_delay_seconds: 8.0
   slow_max_delay_seconds: 10.0
+  max_retry_after_seconds: 60.0
   max_product_fetches: 30
   max_candidates_per_product: 2
   manual_csv_path: data/manual/ws_prices.csv
@@ -95,6 +96,7 @@ tavily:
   max_results: 5
   timeout_seconds: 30
   cache_enabled: true
+  cache_freshness_days: 14
 
 llm_judge:
   enabled: true

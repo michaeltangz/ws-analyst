@@ -9,6 +9,7 @@ from ws_analyst.analysis import (
     BriefProse,
     CitedProseText,
     merged_promotion_pushes,
+    render_campaign_cap_allocation,
     render_campaign_product_summary,
     render_deterministic_brief,
     render_promotions_table,
@@ -128,6 +129,31 @@ class CampaignCaptureTests(unittest.TestCase):
         self.assertEqual(stats['captured_not_compared'], 1)
         self.assertEqual(stats['duplicate_occurrences'], 1)
 
+    def test_round_robin_cap_allocates_early_positions_across_campaigns(self):
+        def card(code, position):
+            return {
+                'product_name': code,
+                'product_url': f'https://www.officemax.co.nz/Promo/{code}-10001',
+                'canonical_product_url': f'https://www.officemax.co.nz/Promo/{code}-10001',
+                'position_index': position,
+                'sku': code,
+            }
+
+        campaigns = [
+            {'campaign_order': 1, 'campaign_page_id': 1, 'cards': [card('A1', 1), card('A2', 2), card('A3', 3)]},
+            {'campaign_order': 2, 'campaign_page_id': 2, 'cards': [card('B1', 1), card('B2', 2), card('B3', 3)]},
+        ]
+        rows, stats = annotate_campaign_products(campaigns, set(), max_new_products=4)
+        selected = [row['product_name'] for row in rows if row['compare_status'] == 'compared']
+        self.assertEqual(selected, ['A1', 'A2', 'B1', 'B2'])  # annotation order is campaign order
+        ranks = {row['product_name']: row['round_robin_selection_rank'] for row in rows}
+        self.assertEqual((ranks['A1'], ranks['B1'], ranks['A2'], ranks['B2']), (1, 2, 3, 4))
+        self.assertIsNone(ranks['A3'])
+        self.assertIsNone(ranks['B3'])
+        self.assertEqual(stats['eligible_new_unique'], 6)
+        self.assertEqual(stats['selected_new_unique'], 4)
+        self.assertEqual(stats['new_unique_captured_not_compared'], 2)
+
     def test_cross_page_dedupe_uses_sku_alias_when_urls_differ(self):
         first = {
             'product_name': 'Tape', 'position_index': 1, 'product_code': '1313835', 'sku': '1313835',
@@ -222,12 +248,23 @@ class CampaignCaptureTests(unittest.TestCase):
             'new_unique': 1,
             'compared': 0,
             'captured_not_compared': 1,
+            'selected_new_unique': 0,
+            'new_unique_captured_not_compared': 1,
             'top_comparisons': [],
             'seasonal_baseline_excluded': True,
         }])
         self.assertIn('Captured, not compared', summary)
         self.assertIn('| 1 | 1 | 0 | 1 |', summary)
         self.assertIn('Seasonal flag inherited; excluded from future baseline windows', summary)
+        allocation = render_campaign_cap_allocation([{
+            'campaign_name': 'Office Products Deals',
+            'url': 'https://www.officemax.co.nz/promotions?cat=office-products',
+            'new_unique': 6,
+            'selected_new_unique': 4,
+            'new_unique_captured_not_compared': 2,
+        }])
+        self.assertIn('Eligible new unique', allocation)
+        self.assertIn('| 6 | 4 | 2 |', allocation)
 
         prose = BriefProse(
             summary_sentences=[CitedProseText(text='Campaign products were captured.', fact_ids=['PC1'])],
@@ -262,6 +299,7 @@ class CampaignCaptureTests(unittest.TestCase):
         }
         brief = render_deterministic_brief(analysis, prose)
         self.assertIn('### 1c. Campaign product capture', brief)
+        self.assertIn('### 1d. Campaign comparison-cap allocation', brief)
         self.assertIn('captured, not compared overflow: 1', brief)
         self.assertIn('promotions page + category promo', brief)
         self.assertIn('Office Products Deals (homepage tile #2)', brief)

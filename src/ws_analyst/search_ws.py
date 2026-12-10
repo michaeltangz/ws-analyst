@@ -4,10 +4,12 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -146,19 +148,43 @@ def cache_file(cache_dir: Path, query: str) -> Path:
     return cache_dir / f'{hashlib.sha256(payload.encode()).hexdigest()}.json'
 
 
+def cache_entry_age_seconds(path: Path, data: dict[str, Any] | None = None) -> float | None:
+    """Age of a Tavily cache entry, preferring embedded fetch time over file mtime."""
+    fetched_at = (data or {}).get('_cache_fetched_at')
+    if fetched_at:
+        try:
+            parsed = datetime.fromisoformat(str(fetched_at))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return max(0.0, time.time() - parsed.timestamp())
+        except Exception:
+            pass
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def cache_entry_fresh(path: Path, data: dict[str, Any] | None, freshness_seconds: float) -> bool:
+    age = cache_entry_age_seconds(path, data)
+    return age is not None and age <= freshness_seconds
+
+
 def tavily_search(
     query: str,
     api_key: str,
     cache_dir: Path,
     use_cache: bool = True,
     timeout: int = 30,
+    freshness_seconds: float = 14 * 24 * 60 * 60,
 ) -> dict[str, Any]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = cache_file(cache_dir, query)
     if use_cache and path.exists():
         data = json.loads(path.read_text(encoding='utf-8'))
-        data['_cache_hit'] = True
-        return data
+        if cache_entry_fresh(path, data, freshness_seconds):
+            data['_cache_hit'] = True
+            return data
     payload = json.dumps(canonical_params(query)).encode('utf-8')
     req = urllib.request.Request(
         TAVILY_SEARCH_URL,
@@ -176,7 +202,9 @@ def tavily_search(
     except urllib.error.HTTPError as e:
         body = e.read().decode('utf-8', 'replace')[:2000]
         raise RuntimeError(f'Tavily HTTP {e.code}: {body}') from e
+    fetched_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
     data['_cache_hit'] = False
+    data['_cache_fetched_at'] = fetched_at
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     return data
 

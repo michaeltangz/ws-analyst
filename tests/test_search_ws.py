@@ -1,8 +1,11 @@
 import json
+import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -12,6 +15,7 @@ from ws_analyst.matching import parse_quantity, run_matching, unit_price
 from ws_analyst.search_ws import (
     build_product_query_variants,
     build_search_queries,
+    cache_file,
     canonical_product_url,
     compare_manual_search_prices,
     is_ws_product_url,
@@ -20,11 +24,51 @@ from ws_analyst.search_ws import (
     supplemental_price_from_results,
     store_sitemap_candidate,
     extract_sitemap_price_mentions,
+    tavily_search,
 )
 from ws_analyst.ws_candidates import select_ws_candidates_for_queries
 
 
 class SearchWsTests(unittest.TestCase):
+    def test_tavily_fresh_cache_hit_avoids_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            query = 'packaging tape 48mm 100m'
+            payload = {'query': query, 'results': [{'url': 'https://www.warehousestationery.co.nz/p/example/W1.html'}], 'usage': {'credits': 1}}
+            cache_file(cache_dir, query).write_text(json.dumps(payload), encoding='utf-8')
+            with unittest.mock.patch('urllib.request.urlopen', side_effect=AssertionError('network must not be called')):
+                result = tavily_search(query, 'fake-key', cache_dir, use_cache=True, freshness_seconds=14 * 24 * 60 * 60)
+            self.assertTrue(result['_cache_hit'])
+            self.assertEqual(result['results'], payload['results'])
+
+    def test_tavily_stale_cache_refreshes_with_mocked_response(self):
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({'query': 'packaging tape 48mm 100m', 'results': [], 'usage': {'credits': 1}}).encode()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            query = 'packaging tape 48mm 100m'
+            path = cache_file(cache_dir, query)
+            path.write_text(json.dumps({'query': query, 'results': [{'stale': True}]}), encoding='utf-8')
+            old = time.time() - (15 * 24 * 60 * 60)
+            os.utime(path, (old, old))
+            with unittest.mock.patch('urllib.request.urlopen', return_value=FakeResponse()) as urlopen:
+                result = tavily_search(query, 'fake-key', cache_dir, use_cache=True, freshness_seconds=14 * 24 * 60 * 60)
+            self.assertFalse(result['_cache_hit'])
+            self.assertEqual(result['results'], [])
+            self.assertEqual(urlopen.call_count, 1)
+            stored = json.loads(path.read_text(encoding='utf-8'))
+            self.assertIn('_cache_fetched_at', stored)
+
     def test_house_brand_dropped_and_real_brand_kept(self):
         q1, q2 = build_search_queries('OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'OFFICEMAX')
         self.assertNotIn('officemax', q1.lower())

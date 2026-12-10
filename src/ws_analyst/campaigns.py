@@ -239,19 +239,23 @@ def annotate_campaign_products(
     """Deduplicate campaign products and assign enrichment/matching status.
 
     Existing /promotions products are always marked compared because they do not add
-    enrichment or matcher cost. New unique campaign products are capped in campaign
-    order then card position; overflow is captured but not compared. Canonical URL is
-    the primary dedupe key, with SKU/product-code aliases and a slug fallback.
+    enrichment or matcher cost. New unique products are selected by card-position
+    rounds across campaigns: position 1 for every campaign in homepage order, then
+    position 2, and so on. The first occurrence in that round-robin order is the canonical
+    unique-product occurrence. This avoids early campaigns consuming the entire cap before
+    later campaigns are considered. Canonical URL is the primary dedupe key, with
+    SKU/product-code aliases and a slug fallback.
     """
     alias_to_key: dict[str, str] = {}
-    key_status: dict[str, str] = {}
-    key_new_unique: dict[str, bool] = {}
-    new_unique_count = 0
-    annotated: list[dict[str, Any]] = []
-    stats = {'captured': 0, 'compared': 0, 'captured_not_compared': 0, 'new_unique': 0, 'duplicate_occurrences': 0}
+    unique: dict[str, dict[str, Any]] = {}
+    occurrences: list[dict[str, Any]] = []
+    sequence = 0
 
     for campaign in sorted(campaigns, key=lambda x: int(x.get('campaign_order') or 999)):
+        campaign_order = int(campaign.get('campaign_order') or 999)
         for card in sorted(campaign.get('cards') or [], key=lambda x: int(x.get('position_index') or 999)):
+            sequence += 1
+            position = int(card.get('position_index') or 999)
             identity_keys = product_identity_keys(
                 card.get('canonical_product_url') or card.get('product_url'),
                 card.get('product_name'),
@@ -260,38 +264,86 @@ def annotate_campaign_products(
             matched_keys = [alias_to_key[key] for key in identity_keys if key in alias_to_key]
             if matched_keys:
                 key = matched_keys[0]
-                status = key_status[key]
-                is_new_unique = False
-                stats['duplicate_occurrences'] += 1
+                for identity_key in identity_keys:
+                    alias_to_key.setdefault(identity_key, key)
             else:
                 key = identity_keys[0]
-                if any(existing_key in existing_compared_keys for existing_key in identity_keys):
-                    status = 'compared'
-                    is_new_unique = False
-                    key_new_unique[key] = False
-                else:
-                    if new_unique_count < max_new_products:
-                        status = 'compared'
-                    else:
-                        status = 'captured_not_compared'
-                    new_unique_count += 1
-                    is_new_unique = True
-                    key_new_unique[key] = True
-                key_status[key] = status
+                unique[key] = {
+                    'identity_keys': set(identity_keys),
+                    'position_keys': [],
+                    'first_sequence': sequence,
+                }
                 for identity_key in identity_keys:
                     alias_to_key[identity_key] = key
-            stats['captured'] += 1
-            stats[status] += 1
+            if key in unique:
+                unique[key]['identity_keys'].update(identity_keys)
+                unique[key]['position_keys'].append((position, campaign_order, sequence))
             row = dict(card)
             row.update({
                 'campaign_page_id': campaign.get('campaign_page_id'),
                 'campaign_order': campaign.get('campaign_order'),
                 'dedupe_key': key,
-                'compare_status': status,
-                'is_new_unique': 1 if is_new_unique and key_new_unique.get(key) else 0,
+                '_sequence': sequence,
             })
-            annotated.append(row)
-    stats['new_unique'] = sum(1 for value in key_new_unique.values() if value)
+            occurrences.append(row)
+
+    existing_keys: set[str] = set()
+    new_infos: list[dict[str, Any]] = []
+    for key, info in unique.items():
+        if any(identity_key in existing_compared_keys for identity_key in info['identity_keys']):
+            existing_keys.add(key)
+        else:
+            new_infos.append({
+                'key': key,
+                'round_robin_key': min(info['position_keys'] or [(999, 999, info['first_sequence'])]),
+                'first_sequence': info['first_sequence'],
+            })
+    new_infos.sort(key=lambda x: (x['round_robin_key'], x['first_sequence']))
+    selected_new_keys = {x['key'] for x in new_infos[:max_new_products]}
+    selection_rank = {x['key']: rank for rank, x in enumerate(new_infos[:max_new_products], 1)}
+    canonical_sequence_by_key = {
+        key: min(info['position_keys'] or [(999, 999, info['first_sequence'])])[2]
+        for key, info in unique.items()
+    }
+
+    key_status: dict[str, str] = {}
+    for key in unique:
+        if key in existing_keys or key in selected_new_keys:
+            key_status[key] = 'compared'
+        else:
+            key_status[key] = 'captured_not_compared'
+
+    annotated: list[dict[str, Any]] = []
+    stats = {
+        'captured': 0,
+        'compared': 0,
+        'captured_not_compared': 0,
+        'new_unique': 0,
+        'duplicate_occurrences': 0,
+        'eligible_new_unique': len(new_infos),
+        'selected_new_unique': len(selected_new_keys),
+        'new_unique_captured_not_compared': len(new_infos) - len(selected_new_keys),
+    }
+    counted_new_unique: set[str] = set()
+    for row in occurrences:
+        key = row['dedupe_key']
+        status = key_status[key]
+        stats['captured'] += 1
+        stats[status] += 1
+        is_canonical_occurrence = int(row['_sequence']) == int(canonical_sequence_by_key.get(key) or 0)
+        if not is_canonical_occurrence:
+            stats['duplicate_occurrences'] += 1
+        is_new_unique = is_canonical_occurrence and key not in existing_keys and key not in counted_new_unique
+        if is_new_unique:
+            counted_new_unique.add(key)
+        clean_row = {k: v for k, v in row.items() if not k.startswith('_')}
+        clean_row.update({
+            'compare_status': status,
+            'is_new_unique': 1 if is_new_unique else 0,
+            'round_robin_selection_rank': selection_rank.get(key),
+        })
+        annotated.append(clean_row)
+    stats['new_unique'] = len(counted_new_unique)
     return annotated, stats
 
 

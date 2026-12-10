@@ -229,6 +229,8 @@ def campaign_capture_summaries(con: sqlite3.Connection, run_id: int, seasonal_fl
             'new_unique': sum(1 for x in links if int(x['is_new_unique'] or 0)),
             'compared': sum(1 for x in links if x['compare_status'] == 'compared'),
             'captured_not_compared': sum(1 for x in links if x['compare_status'] == 'captured_not_compared'),
+            'selected_new_unique': sum(1 for x in links if int(x['is_new_unique'] or 0) and x['compare_status'] == 'compared'),
+            'new_unique_captured_not_compared': sum(1 for x in links if int(x['is_new_unique'] or 0) and x['compare_status'] == 'captured_not_compared'),
             'top_comparisons': comparisons[:3],
             'seasonal_baseline_excluded': seasonal_excluded,
         })
@@ -993,6 +995,24 @@ def render_campaign_product_summary(summaries: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
+def render_campaign_cap_allocation(summaries: list[dict[str, Any]]) -> str:
+    """Per-campaign allocation of the capped new-product enrichment/matching budget."""
+    rows = [x for x in summaries if int(x.get('new_unique') or 0) or int(x.get('new_unique_captured_not_compared') or 0)]
+    if not rows:
+        return ''
+    lines = [
+        '| Campaign | Eligible new unique | Selected for comparison | New captured, not compared |',
+        '|---|---:|---:|---:|',
+    ]
+    for item in rows:
+        lines.append(
+            f"| {md_link(item.get('campaign_name') or 'campaign', item.get('final_url') or item.get('url'))} | "
+            f"{item.get('new_unique', 0)} | {item.get('selected_new_unique', 0)} | "
+            f"{item.get('new_unique_captured_not_compared', 0)} |"
+        )
+    return '\n'.join(lines)
+
+
 def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> str:
     rec_lines = []
     for index, rec in enumerate(prose.recommendations, 1):
@@ -1006,6 +1026,9 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
     campaign_section = ''
     if campaign_summaries:
         campaign_section = '\n### 1c. Campaign product capture\n\n' + render_campaign_product_summary(campaign_summaries) + '\n'
+        cap_allocation = render_campaign_cap_allocation(campaign_summaries)
+        if cap_allocation:
+            campaign_section += '\n### 1d. Campaign comparison-cap allocation\n\n' + cap_allocation + '\n'
     campaign_appendix_line = ''
     if campaign_summaries:
         overflow = sum(int(x.get('captured_not_compared') or 0) for x in campaign_summaries)

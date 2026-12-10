@@ -283,13 +283,16 @@ def search_and_match(
     tavily_cfg = config.get('tavily', {})
     max_queries = int(tavily_cfg.get('max_queries_per_product', 2))
     max_candidates = int(tavily_cfg.get('max_candidates_per_product', 3))
-    use_cache = False
+    use_cache = bool(tavily_cfg.get('cache_enabled', True))
+    cache_freshness_seconds = float(tavily_cfg.get('cache_freshness_days', 14)) * 24 * 60 * 60
     output: dict[str, Any] = {
         'cache_read_enabled': use_cache,
+        'cache_freshness_days': float(tavily_cfg.get('cache_freshness_days', 14)),
         'queries': 0,
         'cache_hits': 0,
         'credits_reported': 0.0,
         'credits_estimated': 0.0,
+        'credits_avoided_estimated': 0.0,
         'search_products_stored': 0,
         'sitemap_candidates_considered': 0,
         'simplified_gap_retry_products': 0,
@@ -338,6 +341,7 @@ def search_and_match(
             response = tavily_search(
                 query, env['TAVILY_API_KEY'], cache_dir, use_cache=use_cache,
                 timeout=int(tavily_cfg.get('timeout_seconds', 30)),
+                freshness_seconds=cache_freshness_seconds,
             )
             artifact = response_artifact(run_dir, int(comp['id']), query_number, query, response)
             results = product_results(response)
@@ -350,6 +354,8 @@ def search_and_match(
             usage = response.get('usage') or {}
             output['credits_reported'] += float(usage.get('credits') or 0.0)
             output['credits_estimated'] += 0.0 if response.get('_cache_hit') else 1.0
+            if response.get('_cache_hit'):
+                output['credits_avoided_estimated'] += float(usage.get('credits') or 1.0)
             query_log.append({
                 'competitor_product_id': int(comp['id']),
                 'query_number': query_number,
