@@ -13,7 +13,7 @@ from .campaigns import annotate_campaign_products, collect_campaign_pages, produ
 from .db import insert_campaign_product_link, insert_extraction_reject, insert_promotion, insert_service, update_promotion_product
 from .analysis import seasonal
 from .enrichment import upsert_jsonld_product
-from .extraction import extract_page_promotions, apply_card_quantity_breaks
+from .extraction import extract_page_promotions, apply_card_quantity_breaks, product_page_promotion_details
 from .placement import homepage_promotion_rows, is_probable_product_url, load_placement_artifact
 from .matching import run_matching
 from .search_ws import (
@@ -217,6 +217,11 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
         for enriched_url, product_id in products_by_original_url.items():
             for key in product_identity_keys(enriched_url):
                 product_id_by_dedupe_key[key] = int(product_id)
+        html_path_by_original_url = {
+            row['url']: Path(row['html_path'])
+            for row in successful_visit_rows(con, run_id, retailer_id)
+            if row.get('html_path') and is_probable_product_url(row['url'])
+        }
         for row in promotion_rows:
             url = row.get('product_url')
             product_id = products_by_original_url.get(str(url)) if url else None
@@ -227,6 +232,14 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
                         break
             if product_id is not None:
                 update_promotion_product(con, int(row['id']), int(product_id))
+            html_path = html_path_by_original_url.get(str(url)) if url else None
+            if html_path and html_path.exists():
+                details = product_page_promotion_details(html_path.read_text(encoding='utf-8', errors='replace'))
+                if details.get('offer_text') or details.get('start_date') or details.get('end_date'):
+                    con.execute(
+                        'UPDATE promotions SET promo_text=COALESCE(?,promo_text), start_date=COALESCE(?,start_date), end_date=COALESCE(?,end_date) WHERE id=?',
+                        (details.get('offer_text'), details.get('start_date'), details.get('end_date'), int(row['id'])),
+                    )
     output.update({
         'extracted_promotions': len(extraction.promotions),
         'extracted_services': len(extraction.services),

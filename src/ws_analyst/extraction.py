@@ -330,6 +330,36 @@ def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[
     }
 
 
+def product_page_promotion_details(html: str) -> dict[str, Any]:
+    """Extract exact promotional-offer wording and dates from a saved OfficeMax product page."""
+    import html as html_lib
+    from datetime import datetime as _dt
+
+    def text_of(fragment: str) -> str:
+        fragment = re.sub(r'<script\b.*?</script>', ' ', fragment or '', flags=re.I | re.S)
+        fragment = re.sub(r'<[^>]+>', ' ', fragment)
+        return re.sub(r'\s+', ' ', html_lib.unescape(fragment)).strip()
+
+    box_match = re.search(r'<div\b[^>]*class=["\'][^"\']*widget-promotional-description-box[^"\']*["\'][^>]*>(.*?)(?:<div class="custom-widget-wrapper"|</body>)', html or '', re.I | re.S)
+    if not box_match:
+        return {'offer_text': None, 'start_date': None, 'end_date': None}
+    box = box_match.group(1)
+    offer_match = re.search(r'<div\b[^>]*class=["\'][^"\']*addReadMore[^"\']*["\'][^>]*>(.*?)</div>\s*</div>\s*<div\b[^>]*promotion-period', box, re.I | re.S)
+    offer = text_of(offer_match.group(1)) if offer_match else ''
+    period_match = re.search(r'<div\b[^>]*class=["\'][^"\']*promotional-description-box-promotion-period[^"\']*["\'][^>]*>(.*?)</div>', box, re.I | re.S)
+    period = text_of(period_match.group(1)) if period_match else ''
+    start_date = end_date = None
+    match = re.search(r'Promotion\s+Dates\s*:\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})\s+to\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})', period, re.I)
+    if match:
+        parsed = []
+        for value in match.groups():
+            try:
+                parsed.append(_dt.strptime(value, '%d %B %Y').date().isoformat())
+            except ValueError:
+                parsed.append(None)
+        start_date, end_date = parsed
+    return {'offer_text': offer or None, 'start_date': start_date, 'end_date': end_date}
+
 def freebie_script_details(html: str) -> dict[str, Any]:
     """Extract the global free-gift script details when present in saved OfficeMax HTML."""
     targets_match = re.search(r'var\s+TARGET_PRODUCTS\s*=\s*\[(.*?)\]', html or '', re.I | re.S)

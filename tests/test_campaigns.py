@@ -378,3 +378,11 @@ class Run46FreebieDetailTests(unittest.TestCase):
         self.assertEqual(rows[2]['promo_label'], 'FREEBIE')
         self.assertEqual(rows[2]['promo_text'], 'Free gift')
         self.assertIsNone(rows[2]['end_date'])  # Moccona is not one of the scripted target products
+
+    def test_product_page_freebie_offer_and_date_range_extraction(self):
+        from ws_analyst.extraction import product_page_promotion_details
+        html = Path('data/run_46/officemax/27_https-www.officemax.co.nz-Cafe-Catering-Supplies-Coffee-Instant-Coffee-Moccona-Classic-Freeze-Dried-Instant-Coffee-Mediu.html').read_text(errors='ignore')
+        details = product_page_promotion_details(html)
+        self.assertEqual(details['offer_text'], "Free Griffin's Toffee Pops Original 200g with purchase.")
+        self.assertEqual(details['start_date'], '2026-10-24')
+        self.assertEqual(details['end_date'], '2027-01-06')

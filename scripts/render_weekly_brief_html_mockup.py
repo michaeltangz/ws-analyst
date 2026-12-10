@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
+import io
 import json
 import sqlite3
 from pathlib import Path
+
+from PIL import Image
 
 from ws_analyst.analysis import (
     analyze, campaign_display_name, manager_price_headline, _comparison_price_values,
@@ -132,6 +136,25 @@ def campaign_status_rows(con, run_id, summaries):
     return out
 
 
+def homepage_image_data_uri(run_dir: Path, max_width: int = 520, quality: int = 68) -> tuple[str, int]:
+    path = run_dir / '01_https-www.officemax.co.nz.clean.png'
+    if not path.exists():
+        path = run_dir / '01_https-www.officemax.co.nz.png'
+    if not path.exists():
+        return '', 0
+    image = Image.open(path).convert('RGB')
+    if image.width > max_width:
+        height = round(image.height * max_width / image.width)
+        image = image.resize((max_width, height), Image.Resampling.LANCZOS)
+    for q in (quality, 60, 52, 45):
+        buf = io.BytesIO()
+        image.save(buf, format='JPEG', quality=q, optimize=True)
+        data = buf.getvalue()
+        if len(data) < 150_000:
+            return 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii'), len(data)
+    return 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii'), len(data)
+
+
 def render_html(analysis, campaign_rows, markdown_path):
     gaps = analysis.get('price_gaps', [])
     pushes = [x for x in analysis.get('promotion_pushes', []) if x.get('item_type') != 'campaign']
@@ -148,18 +171,40 @@ def render_html(analysis, campaign_rows, markdown_path):
     promo_rows = []
     for item in pushes:
         offer = item.get('discount_text') or item.get('promo_text') or ''
-        if item.get('end_date'):
+        if item.get('start_date') and item.get('end_date'):
+            offer += f'; runs {item["start_date"]} to {item["end_date"]}'
+        elif item.get('end_date'):
             offer += f'; ends {item["end_date"]}'
         promo_rows.append(f'<tr><td>{link(item.get("product"), item.get("competitor_url"))}</td><td>{badge(item.get("promo_label"))}</td><td>{esc(offer)}</td><td class="num">{money(item.get("sale_price"))}</td><td>{esc(item.get("surface") or "")}</td><td class="num">{item.get("position_index") or ""}</td></tr>')
 
-    facts = {'run_id': analysis['run_id'], 'price_gap_count': len(gaps), 'promoted_product_count': len(pushes), 'markdown_sha256': md_hash}
+    homepage_items = [x for x in analysis.get('promotion_pushes', []) if x.get('item_type') == 'campaign']
+    capture_by_url = {}
+    for item in analysis.get('campaign_capture_summaries', []):
+        for url in (item.get('final_url'), item.get('url')):
+            if url:
+                capture_by_url[url] = item
+    homepage_rows = []
+    for item in sorted(homepage_items, key=lambda x: (0 if x.get('surface') == 'homepage_hero' else 1, x.get('position_index') or 999)):
+        capture = capture_by_url.get(item.get('competitor_url') or '')
+        if capture:
+            status = capture.get('capture_status') or 'unknown'
+            if capture.get('skip_reason'):
+                status += f' — {capture["skip_reason"]}'
+            found = str(capture.get('products_captured', 0))
+        else:
+            status = 'n/a — not a selected product-grid campaign' if item.get('surface') == 'homepage_hero' else 'not captured'
+            found = 'n/a'
+        homepage_rows.append(f'<tr><td>{esc(item.get("surface") or "")}</td><td class="num">{item.get("position_index") or ""}</td><td>{link(campaign_display_name(item.get("product")), item.get("competitor_url"))}</td><td>{link("target page", item.get("competitor_url"))}</td><td>{esc(status)}</td><td class="num">{found}</td></tr>')
+    homepage_img, homepage_img_bytes = homepage_image_data_uri(Path(__file__).resolve().parents[1] / 'data' / 'run_46' / 'officemax')
+    facts = {'run_id': analysis['run_id'], 'price_gap_count': len(gaps), 'promoted_product_count': len(pushes), 'markdown_sha256': md_hash, 'homepage_thumbnail_bytes': homepage_img_bytes}
     return f'''<!doctype html><html><head><meta charset="utf-8"><title>Weekly competitive brief — run {analysis['run_id']}</title><style>
-body{{font-family:Arial,sans-serif;margin:32px;color:#1d2939;background:#fff}}h1{{margin-bottom:4px}}.meta,.note{{color:#667085}}.cards{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}}.card{{border:1px solid #d0d5dd;border-radius:10px;padding:14px;background:#f9fafb}}.card b{{font-size:24px}}.grid{{display:grid;grid-template-columns:1fr;gap:24px}}.panel{{border:1px solid #d0d5dd;border-radius:10px;padding:16px;overflow-x:auto}}table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid #eaecf0;padding:7px;text-align:left;vertical-align:top}}th{{background:#f2f4f7;cursor:pointer}}.num{{text-align:right}}.badge{{color:white;background:var(--badge);border-radius:12px;padding:2px 7px;font-size:11px;white-space:nowrap}}svg{{width:100%;height:auto}}.zero{{stroke:#98a2b3}}.dearer{{fill:#d92d20}}.cheaper{{fill:#079455}}.matched{{fill:#079455}}.nomatch{{fill:#f79009}}.notcompared{{fill:#98a2b3}}.promo{{fill:#175cd3}}.tick,.value,.axis{{font-size:11px;fill:#344054}}.axis{{font-weight:bold}}a{{color:#175cd3}}.warning{{border-left:4px solid #f79009;background:#fffaeb;padding:10px;margin:14px 0}}
+body{{font-family:Arial,sans-serif;margin:32px;color:#1d2939;background:#fff}}h1{{margin-bottom:4px}}.meta,.note{{color:#667085}}.cards{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}}.card{{border:1px solid #d0d5dd;border-radius:10px;padding:14px;background:#f9fafb}}.card b{{font-size:24px}}.grid{{display:grid;grid-template-columns:1fr;gap:24px}}.panel{{border:1px solid #d0d5dd;border-radius:10px;padding:16px;overflow-x:auto}}table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid #eaecf0;padding:7px;text-align:left;vertical-align:top}}th{{background:#f2f4f7;cursor:pointer}}.num{{text-align:right}}.badge{{color:white;background:var(--badge);border-radius:12px;padding:2px 7px;font-size:11px;white-space:nowrap}}svg{{width:100%;height:auto}}.zero{{stroke:#98a2b3}}.dearer{{fill:#d92d20}}.cheaper{{fill:#079455}}.matched{{fill:#079455}}.nomatch{{fill:#f79009}}.notcompared{{fill:#98a2b3}}.promo{{fill:#175cd3}}.tick,.value,.axis{{font-size:11px;fill:#344054}}.axis{{font-weight:bold}}.homegrid{{display:grid;grid-template-columns:1.5fr .8fr;gap:16px}}.homeimg{{width:100%;border:1px solid #d0d5dd;border-radius:8px}}a{{color:#175cd3}}.warning{{border-left:4px solid #f79009;background:#fffaeb;padding:10px;margin:14px 0}}
 </style></head><body>
 <h1>Weekly competitive brief — OfficeMax vs Warehouse Stationery</h1>
 <div class="meta">Run {analysis['run_id']} · week of {esc(analysis['week_of_label'])} · deterministic mock-up rendered from reviewed facts · markdown SHA-256 <code>{md_hash[:16]}</code></div>
 {f'<div class="warning"><b>Compliance note:</b> {esc("; ".join(campaign_display_name(x.get("campaign_name")) for x in compliance))} excluded because its target URL is disallowed by robots.txt.</div>' if compliance else ''}
 <div class="cards"><div class="card">Promoted products<br><b>{len(pushes)}</b></div><div class="card">Accepted price comparisons<br><b>{len(gaps)}</b></div><div class="card">Campaign pages captured<br><b>{len(campaign_rows)}</b></div><div class="card">Needs checking<br><b>{len(analysis.get('needs_checking', []))}</b></div></div>
+<section class="panel"><h2>Homepage promotions</h2><div class="homegrid"><div><table class="sortable"><thead><tr><th>Surface</th><th>Position</th><th>Name</th><th>Target page</th><th>Capture</th><th>Products found</th></tr></thead><tbody>{''.join(homepage_rows)}</tbody></table></div><div>{f'<img class="homeimg" src="{homepage_img}" alt="Saved OfficeMax homepage screenshot"><div class="meta">Saved homepage thumbnail, embedded inline ({homepage_img_bytes:,} bytes compressed).</div>' if homepage_img else ''}</div></div></section>
 <h2>Manager headlines</h2><ul>{''.join('<li>'+esc(manager_price_headline(x))+'</li>' for x in headlines)}</ul>
 <div class="grid"><section class="panel"><h2>Price gap by product</h2>{price_gap_chart(gaps)}</section>
 <section class="panel"><h2>Products per campaign</h2>{campaign_chart(campaign_rows)}</section>

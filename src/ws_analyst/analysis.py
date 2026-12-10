@@ -873,20 +873,34 @@ def placement_sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(items, key=lambda x: (order.get(x.get('surface') or '', 9), x.get('position_index') or 999, x.get('product') or ''))
 
 
-def render_campaigns_table(campaigns: list[dict[str, Any]]) -> str:
+def render_campaigns_table(campaigns: list[dict[str, Any]], summaries: list[dict[str, Any]] | None = None) -> str:
     if not campaigns:
         return '- None captured.'
+    capture_by_url = {}
+    for item in summaries or []:
+        for url in (item.get('final_url'), item.get('url')):
+            if url:
+                capture_by_url[url] = item
     lines = [
-        '| Surface | Position | Campaign | Target |',
-        '|---|---:|---|---|',
+        '| Surface | Position | Name | Target page | Capture | Products found |',
+        '|---|---:|---|---|---|---:|',
     ]
     for item in placement_sorted(campaigns):
         name = campaign_display_name(item.get('product'))
-        campaign = md_link(name, item.get('competitor_url'))
-        target = item.get('target_type') or 'campaign'
-        lines.append(f"| {surface_label(item.get('surface'))} | {item.get('position_index') or 'n/a'} | {campaign} | {target} |")
+        url = item.get('competitor_url')
+        capture = capture_by_url.get(url or '')
+        if capture:
+            status = capture.get('capture_status') or 'unknown'
+            if capture.get('skip_reason'):
+                status += f" ({str(capture['skip_reason']).replace('|', '/')})"
+            count = str(capture.get('products_captured', 0))
+        else:
+            status = 'n/a — not a selected product-grid campaign' if item.get('surface') == 'homepage_hero' else 'not captured'
+            count = 'n/a'
+        campaign = md_link(name, url)
+        target = md_link('target page', url) if url else 'n/a'
+        lines.append(f"| {surface_label(item.get('surface'))} | {item.get('position_index') or 'n/a'} | {campaign} | {target} | {status} | {count} |")
     return '\n'.join(lines)
-
 
 def item_surface_label(item: dict[str, Any]) -> str:
     surfaces = item.get('source_surfaces') or [item.get('surface')]
@@ -921,7 +935,9 @@ def render_promotions_table(products: list[dict[str, Any]]) -> str:
         product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
         label = item.get('promo_label') or item.get('promo_text') or 'promoted placement'
         offer = item.get('discount_text') or item.get('promo_text') or 'n/a'
-        if item.get('end_date'):
+        if item.get('start_date') and item.get('end_date'):
+            offer += f"; runs {item['start_date']} to {item['end_date']}"
+        elif item.get('end_date'):
             offer += f"; ends {item['end_date']}"
         prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {offer} | {money_inc_gst(item.get('sale_price'))} |"
         if verified_discounts:
@@ -1288,7 +1304,7 @@ All prices in this section are GST-inclusive. Promotional ribbons are evidence o
 
 ### 1a. Campaigns
 
-{render_campaigns_table(campaigns)}
+{render_campaigns_table(campaigns, campaign_summaries)}
 {campaign_section}
 ### 1b. Promoted products
 
