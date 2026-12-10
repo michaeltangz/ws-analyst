@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import random
 import re
 import time
@@ -8,6 +9,8 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 
 BROWSER_ROBOTS_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36'
@@ -115,6 +118,32 @@ def wildcard_robots_disallowed(robots_text: str, url: str) -> bool:
     if 'allow' in winners:
         return False
     return 'disallow' in winners
+
+
+def save_robots_snapshot(policy: RobotsPolicy, data_dir: Path, retailer_key: str, run_id: int) -> Path | None:
+    """Persist the robots.txt body used for a live run, plus fetch metadata.
+
+    The dated text file is rewritten if the same retailer is checked more than once in
+    a run; all such checks in that run use the same fetched policy body.
+    """
+    if not getattr(policy, 'fetched', False) or not getattr(policy, 'text', ''):
+        return None
+    day = datetime.now(timezone.utc).date().isoformat()
+    directory = Path(data_dir) / 'robots_snapshots' / retailer_key
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f'{day}_run_{run_id}.robots.txt'
+    path.write_text(policy.text, encoding='utf-8')
+    metadata = {
+        'retailer': retailer_key,
+        'run_id': run_id,
+        'robots_url': getattr(policy, 'url', None),
+        'snapshot_date_utc': day,
+        'fetched_at_utc': datetime.now(timezone.utc).isoformat(),
+        'crawl_delay': getattr(policy, 'crawl_delay', None),
+        'error': getattr(policy, 'error', None),
+    }
+    path.with_suffix(path.suffix + '.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
+    return path
 
 
 def robots_url_for(url: str) -> str:

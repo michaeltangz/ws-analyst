@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 from .db import insert_campaign_page, insert_page_visit
 from .placement import canonical_target_url, is_probable_product_url
 from .extraction import canonical_ribbon_label, quantity_breaks_from_block, quantity_break_text, freebie_script_details
-from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
+from .politeness import RateLimiter, fetch_robots, pipeline_user_agent, save_robots_snapshot
 
 CAMPAIGN_TARGET_TYPES = {'promotion_category', 'category_or_campaign', 'search_or_campaign'}
 CARD_START_RE = re.compile(
@@ -377,6 +377,7 @@ def collect_campaign_pages(
     limiter = RateLimiter(float(polite['min_delay_seconds']), float(polite['max_delay_seconds']))
     user_agent = pipeline_user_agent(config)
     policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']), user_agent=user_agent)
+    save_robots_snapshot(policy, data_dir, 'officemax', run_id)
     summary = {'targets': len(targets), 'captured': 0, 'skipped': 0, 'errors': [], 'robots_error': policy.error}
     results: list[dict[str, Any]] = []
     if policy.error:

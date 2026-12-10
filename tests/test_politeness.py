@@ -37,3 +37,16 @@ class OfficeMaxRobotsRegressionTests(unittest.TestCase):
             self.assertTrue(wildcard_robots_disallowed(robots, url), url)
         self.assertTrue(wildcard_robots_disallowed(robots, 'https://www.officemax.co.nz/edpac-officemax'))
         self.assertFalse(wildcard_robots_disallowed(robots, 'https://www.officemax.co.nz/promotions'))
+
+    def test_save_robots_snapshot_writes_dated_retailer_files(self):
+        import tempfile
+        from pathlib import Path
+        from ws_analyst.politeness import RobotsPolicy, save_robots_snapshot
+        with tempfile.TemporaryDirectory() as td:
+            policy = RobotsPolicy('https://example.com/robots.txt', True, False, 1.5, None, None, 'User-agent: *\nDisallow: /x\n')
+            path = save_robots_snapshot(policy, Path(td), 'officemax', 46)
+            self.assertIsNotNone(path)
+            self.assertIn('officemax', str(path))
+            self.assertRegex(path.name, r'^\d{4}-\d{2}-\d{2}_run_46\.robots\.txt$')
+            self.assertEqual(path.read_text(), policy.text)
+            self.assertTrue(Path(str(path) + '.json').exists())

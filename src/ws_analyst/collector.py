@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 from .db import insert_page_visit
 from .agent_contracts import BlockPolicyInput
 from .policy import deterministic_block_policy
-from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
+from .politeness import RateLimiter, fetch_robots, pipeline_user_agent, save_robots_snapshot
 from .placement import capture_hero_slide_screenshots, extract_homepage_placements, extract_promotions_page_placements, write_placement_artifact
 
 
@@ -46,6 +46,7 @@ def collect_retailer_pages(
     limiter = RateLimiter(float(polite['min_delay_seconds']), float(polite['max_delay_seconds']))
     user_agent = pipeline_user_agent(config)
     policy = fetch_robots(site['website'], timeout=int(polite['request_timeout_seconds']), user_agent=user_agent)
+    save_robots_snapshot(policy, data_dir, retailer_key, run_id)
     summary = {'retailer': retailer_key, 'visited': 0, 'blocked': False, 'errors': [], 'robots_error': policy.error}
 
     if policy.error:

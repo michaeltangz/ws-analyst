@@ -13,7 +13,7 @@ from typing import Any
 from .db import insert_price_observation, upsert_product, utc_now
 from .enrichment import extract_product_jsonld
 from .matching import match_details
-from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
+from .politeness import RateLimiter, fetch_robots, pipeline_user_agent, save_robots_snapshot
 from .search_ws import canonical_product_url, is_ws_product_url
 
 
@@ -240,6 +240,7 @@ def hydrate_run_match_prices(
         timeout=int(polite.get('request_timeout_seconds', 30)),
         user_agent=user_agent,
     )
+    save_robots_snapshot(policy, data_dir, 'warehousestationery', run_id)
     result['robots_error'] = policy.error
     if policy.error:
         result['errors'].append('robots check failed conservatively: ' + policy.error)
