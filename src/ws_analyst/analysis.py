@@ -1791,6 +1791,11 @@ def write_validated_brief(
         text = stamp_unreviewed_brief(text, unreviewed_reason)
     final_path = path / output_filename
     final_path.write_text(text, encoding='utf-8')
+    if output_filename == 'weekly_brief.md':
+        # The markdown remains the Reviewer-checked source. Derive the complete HTML
+        # report and stable product CSV only after validation succeeds.
+        from .full_report import write_full_report_outputs
+        write_full_report_outputs(con, run_id, analysis, data_dir)
     if record_report:
         con.execute('INSERT INTO reports(run_id,report_type,markdown_path,model,status,cost_usd,created_at) VALUES(?,?,?,?,?,?,?)',
                     (run_id, 'weekly_brief', str(final_path), env['OPENROUTER_MODEL'], 'completed', cost_usd, utc_now()))
