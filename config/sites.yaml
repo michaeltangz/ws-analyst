@@ -63,6 +63,11 @@ retailers:
     seed_urls:
       - https://www.pbtech.co.nz/
 
+campaign_capture:
+  max_pages_per_run: 8
+  max_cards_per_page: 24
+  max_new_products_to_compare: 40
+
 extraction:
   max_products: 30
   max_tokens: 32768

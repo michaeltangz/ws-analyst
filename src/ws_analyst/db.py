@@ -342,6 +342,43 @@ def init_milestone3_schema(con: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS campaign_pages (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            retailer_id INTEGER NOT NULL REFERENCES retailers(id),
+            page_id INTEGER REFERENCES pages_visited(id),
+            url TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            final_url TEXT,
+            campaign_name TEXT NOT NULL,
+            homepage_surface TEXT,
+            homepage_position INTEGER,
+            campaign_order INTEGER,
+            capture_status TEXT NOT NULL,
+            skip_reason TEXT,
+            product_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(run_id, canonical_url)
+        );
+
+        CREATE TABLE IF NOT EXISTS campaign_product_links (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES runs(id),
+            campaign_page_id INTEGER NOT NULL REFERENCES campaign_pages(id),
+            promotion_id INTEGER REFERENCES promotions(id),
+            canonical_product_url TEXT NOT NULL,
+            product_url TEXT,
+            product_code TEXT,
+            product_name TEXT NOT NULL,
+            position_index INTEGER,
+            dedupe_key TEXT NOT NULL,
+            compare_status TEXT NOT NULL,
+            is_new_unique INTEGER NOT NULL DEFAULT 0,
+            seasonal_baseline_excluded INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(campaign_page_id, dedupe_key)
+        );
+
         CREATE TABLE IF NOT EXISTS services (
             id INTEGER PRIMARY KEY,
             run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -641,6 +678,7 @@ def init_search_schema(con: sqlite3.Connection) -> None:
     _add_column_if_missing(con, 'promotions', 'promo_label', 'TEXT')
     _add_promotion_placement_columns(con)
     _add_column_if_missing(con, 'llm_calls', 'reasoning_tokens', 'INTEGER')
+    _add_column_if_missing(con, 'campaign_product_links', 'seasonal_baseline_excluded', 'INTEGER NOT NULL DEFAULT 0')
 
     con.execute(
         """
@@ -910,3 +948,108 @@ def insert_product_match(
     )
     con.commit()
     return int(cur.lastrowid)
+
+
+def insert_campaign_page(
+    con: sqlite3.Connection,
+    run_id: int,
+    retailer_id: int,
+    page_id: int | None,
+    target: dict[str, Any],
+    final_url: str | None,
+    capture_status: str,
+    skip_reason: str | None,
+    product_count: int,
+) -> int:
+    canonical_url = target.get('canonical_url') or target.get('url') or ''
+    cur = con.execute(
+        """
+        INSERT INTO campaign_pages(
+            run_id, retailer_id, page_id, url, canonical_url, final_url, campaign_name,
+            homepage_surface, homepage_position, campaign_order, capture_status, skip_reason,
+            product_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, canonical_url) DO UPDATE SET
+            page_id=excluded.page_id,
+            final_url=excluded.final_url,
+            campaign_name=excluded.campaign_name,
+            homepage_surface=excluded.homepage_surface,
+            homepage_position=excluded.homepage_position,
+            campaign_order=excluded.campaign_order,
+            capture_status=excluded.capture_status,
+            skip_reason=excluded.skip_reason,
+            product_count=excluded.product_count
+        """,
+        (
+            run_id,
+            retailer_id,
+            page_id,
+            target.get('url') or canonical_url,
+            canonical_url,
+            final_url,
+            (target.get('campaign_name') or target.get('url') or 'campaign')[:500],
+            target.get('homepage_surface'),
+            target.get('homepage_position'),
+            target.get('campaign_order'),
+            capture_status,
+            skip_reason,
+            int(product_count or 0),
+            utc_now(),
+        ),
+    )
+    con.commit()
+    row = con.execute(
+        'SELECT id FROM campaign_pages WHERE run_id=? AND canonical_url=?',
+        (run_id, canonical_url),
+    ).fetchone()
+    return int(row['id'])
+
+
+def insert_campaign_product_link(
+    con: sqlite3.Connection,
+    run_id: int,
+    campaign_page_id: int,
+    promotion_id: int | None,
+    item: dict[str, Any],
+) -> int:
+    canonical_url = item.get('canonical_product_url') or item.get('product_url') or ''
+    cur = con.execute(
+        """
+        INSERT INTO campaign_product_links(
+            run_id, campaign_page_id, promotion_id, canonical_product_url, product_url,
+            product_code, product_name, position_index, dedupe_key, compare_status,
+            is_new_unique, seasonal_baseline_excluded, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(campaign_page_id, dedupe_key) DO UPDATE SET
+            promotion_id=excluded.promotion_id,
+            product_url=excluded.product_url,
+            product_code=excluded.product_code,
+            product_name=excluded.product_name,
+            position_index=excluded.position_index,
+            dedupe_key=excluded.dedupe_key,
+            compare_status=excluded.compare_status,
+            is_new_unique=excluded.is_new_unique,
+            seasonal_baseline_excluded=excluded.seasonal_baseline_excluded
+        """,
+        (
+            run_id,
+            campaign_page_id,
+            promotion_id,
+            canonical_url,
+            item.get('product_url'),
+            item.get('product_code') or item.get('sku'),
+            item.get('product_name') or '',
+            item.get('position_index'),
+            item.get('dedupe_key') or canonical_url,
+            item.get('compare_status') or 'captured_not_compared',
+            int(item.get('is_new_unique') or 0),
+            int(item.get('seasonal_baseline_excluded') or 0),
+            utc_now(),
+        ),
+    )
+    con.commit()
+    row = con.execute(
+        'SELECT id FROM campaign_product_links WHERE campaign_page_id=? AND dedupe_key=?',
+        (campaign_page_id, item.get('dedupe_key') or canonical_url),
+    ).fetchone()
+    return int(row['id'])

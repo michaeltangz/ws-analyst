@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Any
 
 from .collector import collect_retailer_pages, collection_urls
 from .config import BASE_DIR, DATA_DIR
-from .db import insert_extraction_reject, insert_promotion, insert_service, update_promotion_product
+from .campaigns import annotate_campaign_products, collect_campaign_pages, product_identity_keys, select_campaign_targets
+from .db import insert_campaign_product_link, insert_extraction_reject, insert_promotion, insert_service, update_promotion_product
+from .analysis import seasonal
 from .enrichment import upsert_jsonld_product
 from .extraction import extract_page_promotions
 from .placement import homepage_promotion_rows, is_probable_product_url, load_placement_artifact
@@ -44,7 +48,7 @@ def enrich_collected_pages(con, run_id: int, retailer_id: int) -> tuple[dict[str
     products_by_original_url: dict[str, int] = {}
     errors: list[dict[str, str]] = []
     for row in successful_visit_rows(con, run_id, retailer_id):
-        if row['url'].endswith('/promotions') or row['url'].endswith('warehousestationery.co.nz/') or row['url'].endswith('officemax.co.nz/'):
+        if not is_probable_product_url(row['url']):
             continue
         try:
             html = Path(row['html_path']).read_text(encoding='utf-8', errors='replace')
@@ -59,6 +63,20 @@ def enrich_collected_pages(con, run_id: int, retailer_id: int) -> tuple[dict[str
             errors.append({'url': row['url'], 'error': error})
             insert_extraction_reject(con, run_id, retailer_id, row['url'], 'jsonld_enrichment', error)
     return products_by_original_url, errors
+
+
+def run_seasonal_baseline_excluded(con, run_id: int) -> bool:
+    row = con.execute('SELECT started_at FROM runs WHERE id=?', (run_id,)).fetchone()
+    if not row:
+        return False
+    try:
+        started = datetime.fromisoformat(row['started_at'])
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        run_day = started.astimezone(ZoneInfo('Pacific/Auckland')).date()
+    except Exception:
+        return False
+    return 'black_friday_christmas' in seasonal(run_day)
 
 
 def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any], env: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +118,7 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
     ).fetchone()
     homepage_rows_extracted = 0
     homepage_placement_errors: list[str] = []
+    homepage_placements: list[dict[str, Any]] = []
     if homepage_page is not None:
         try:
             homepage_placements = load_placement_artifact(Path(homepage_page['html_path']))
@@ -113,12 +132,78 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
     else:
         homepage_placement_errors.append('homepage page capture not found')
 
-    product_urls = []
+    base_product_urls: list[str] = []
     for row in promotion_rows:
         url = row.get('product_url')
-        if url and is_probable_product_url(str(url)) and url not in product_urls:
-            product_urls.append(str(url))
-    product_urls = product_urls[: int(config['extraction']['max_products'])]
+        if url and is_probable_product_url(str(url)) and str(url) not in base_product_urls:
+            base_product_urls.append(str(url))
+    base_product_urls = base_product_urls[: int(config['extraction']['max_products'])]
+    base_keys = {key for url in base_product_urls for key in product_identity_keys(url)}
+
+    campaign_cfg = config.get('campaign_capture', {})
+    campaign_targets = select_campaign_targets(
+        homepage_placements,
+        homepage_url,
+        max_pages=int(campaign_cfg.get('max_pages_per_run', 8)),
+    )
+    campaign_capture_summary: dict[str, Any] = {'targets': len(campaign_targets), 'captured': 0, 'skipped': 0, 'errors': []}
+    captured_campaigns: list[dict[str, Any]] = []
+    annotated_campaign_rows: list[dict[str, Any]] = []
+    campaign_dedupe_stats = {'captured': 0, 'compared': 0, 'captured_not_compared': 0, 'new_unique': 0, 'duplicate_occurrences': 0}
+    if campaign_targets:
+        try:
+            captured_campaigns, campaign_capture_summary = collect_campaign_pages(
+                con, run_id, retailer_id, site, campaign_targets, DATA_DIR, config,
+            )
+        except Exception as exc:
+            campaign_capture_summary['errors'].append(f'campaign_capture_error:{type(exc).__name__}:{str(exc)[:300]}')
+            campaign_capture_summary['skipped'] = len(campaign_targets)
+            captured_campaigns = []
+        annotated_campaign_rows, campaign_dedupe_stats = annotate_campaign_products(
+            captured_campaigns,
+            base_keys,
+            max_new_products=int(campaign_cfg.get('max_new_products_to_compare', 40)),
+        )
+
+    campaign_product_urls: list[str] = []
+    seasonal_baseline_excluded = run_seasonal_baseline_excluded(con, run_id)
+    for row in annotated_campaign_rows:
+        campaign = next((x for x in captured_campaigns if int(x.get('campaign_page_id') or 0) == int(row.get('campaign_page_id') or 0)), {})
+        source_page_url = campaign.get('final_url') or campaign.get('url') or ''
+        data = {
+            'product_name': row.get('product_name'),
+            'brand': None,
+            'barcode': None,
+            'product_url': row.get('product_url'),
+            'regular_price': row.get('regular_price'),
+            'sale_price': row.get('sale_price'),
+            'discount_text': row.get('discount_text'),
+            'discount_percent': row.get('discount_percent'),
+            'promo_text': row.get('promo_text'),
+            'promo_label': row.get('promo_label'),
+            'start_date': None,
+            'end_date': None,
+            'currency': row.get('currency') or 'NZD',
+            'surface': 'category_promo',
+            'position_index': row.get('position_index'),
+            'source_page_url': source_page_url,
+            'evidence_text': (
+                f"Campaign {campaign.get('campaign_name') or 'unknown'}; homepage surface "
+                f"{campaign.get('homepage_surface')} position {campaign.get('homepage_position')}; "
+                f"card position {row.get('position_index')}; compare_status={row.get('compare_status')}"
+            ),
+        }
+        promotion_id = insert_promotion(con, run_id, retailer_id, int(campaign.get('page_id') or 0) or None, data)
+        insert_campaign_product_link(
+            con, run_id, int(row['campaign_page_id']), promotion_id,
+            {**row, 'product_url': row.get('product_url'), 'seasonal_baseline_excluded': 1 if seasonal_baseline_excluded else 0},
+        )
+        promotion_rows.append({'id': promotion_id, 'product_url': row.get('product_url'), 'product_name': row.get('product_name')})
+        url = row.get('product_url')
+        if row.get('compare_status') == 'compared' and row.get('is_new_unique') and url and str(url) not in campaign_product_urls:
+            campaign_product_urls.append(str(url))
+
+    product_urls = base_product_urls + campaign_product_urls
     collection_summary = None
     products_by_original_url: dict[str, int] = {}
     enrichment_errors: list[dict[str, str]] = []
@@ -127,16 +212,33 @@ def extract_and_enrich(con, run_id: int, retailer_id: int, site: dict[str, Any],
             con, run_id, 'officemax', retailer_id, site, product_urls, DATA_DIR, config
         )
         products_by_original_url, enrichment_errors = enrich_collected_pages(con, run_id, retailer_id)
+        product_id_by_dedupe_key: dict[str, int] = {}
+        for enriched_url, product_id in products_by_original_url.items():
+            for key in product_identity_keys(enriched_url):
+                product_id_by_dedupe_key[key] = int(product_id)
         for row in promotion_rows:
             url = row.get('product_url')
-            if url in products_by_original_url:
-                update_promotion_product(con, int(row['id']), products_by_original_url[str(url)])
+            product_id = products_by_original_url.get(str(url)) if url else None
+            if product_id is None and url:
+                for key in product_identity_keys(str(url)):
+                    if key in product_id_by_dedupe_key:
+                        product_id = product_id_by_dedupe_key[key]
+                        break
+            if product_id is not None:
+                update_promotion_product(con, int(row['id']), int(product_id))
     output.update({
         'extracted_promotions': len(extraction.promotions),
         'extracted_services': len(extraction.services),
         'extraction_notes': extraction.extraction_notes[:10],
         'homepage_promotion_rows': homepage_rows_extracted,
         'homepage_placement_errors': homepage_placement_errors,
+        'campaign_targets_selected': len(campaign_targets),
+        'campaign_capture': campaign_capture_summary,
+        'campaign_product_dedupe': campaign_dedupe_stats,
+        'campaign_products_captured_not_compared': campaign_dedupe_stats.get('captured_not_compared', 0),
+        'campaign_seasonal_baseline_excluded': seasonal_baseline_excluded,
+        'base_product_urls_to_enrich': len(base_product_urls),
+        'new_campaign_product_urls_to_enrich': len(campaign_product_urls),
         'product_urls_to_enrich': len(product_urls),
         'competitor_collection': collection_summary,
         'competitor_products_enriched': len(products_by_original_url),

@@ -157,6 +157,113 @@ def is_navigation_or_category_tile(row: sqlite3.Row) -> bool:
     return promotion_target_type(row['evidence_text']) == 'promotions_page'
 
 
+def campaign_capture_summaries(con: sqlite3.Connection, run_id: int, seasonal_flags: list[str] | None = None) -> list[dict[str, Any]]:
+    try:
+        pages = list(con.execute(
+            '''
+            SELECT * FROM campaign_pages
+            WHERE run_id=?
+            ORDER BY COALESCE(campaign_order, 999), id
+            ''',
+            (run_id,),
+        ))
+    except sqlite3.Error:
+        return []
+    summaries: list[dict[str, Any]] = []
+    seasonal_excluded = bool(seasonal_flags) and 'black_friday_christmas' in seasonal_flags
+    for page in pages:
+        links = list(con.execute(
+            '''
+            SELECT * FROM campaign_product_links
+            WHERE run_id=? AND campaign_page_id=?
+            ORDER BY position_index,id
+            ''',
+            (run_id, page['id']),
+        ))
+        comparisons: list[dict[str, Any]] = []
+        for link in links:
+            if link['compare_status'] != 'compared' or not link['promotion_id']:
+                continue
+            row = con.execute(
+                '''
+                SELECT p.product_name,p.product_url,p.product_id,
+                       pm.status,pm.shelf_price_delta,pm.shelf_price_pct_delta,
+                       pm.unit_price_delta,pm.unit_type,pm.competitor_unit_price,w.name AS ws_name,w.product_url AS ws_url
+                FROM promotions p
+                LEFT JOIN product_matches pm
+                  ON pm.run_id=p.run_id AND pm.competitor_product_id=p.product_id
+                LEFT JOIN products w ON w.id=pm.ws_product_id
+                WHERE p.id=?
+                ''',
+                (link['promotion_id'],),
+            ).fetchone()
+            if not row or not row['product_id'] or row['status'] != 'auto_matched':
+                continue
+            delta = row['unit_price_delta'] if row['unit_price_delta'] is not None else row['shelf_price_delta']
+            if delta is None:
+                continue
+            pct_delta = row['shelf_price_pct_delta']
+            if row['unit_price_delta'] is not None and row['competitor_unit_price']:
+                pct_delta = round(100 * float(row['unit_price_delta']) / float(row['competitor_unit_price']), 2)
+            comparisons.append({
+                'product': row['product_name'],
+                'product_url': row['product_url'],
+                'ws_candidate': row['ws_name'],
+                'ws_url': row['ws_url'],
+                'delta': delta,
+                'pct_delta': pct_delta,
+                'unit_type': row['unit_type'],
+                'direction': 'ws_dearer' if delta > 0 else 'ws_cheaper' if delta < 0 else 'equal',
+            })
+        comparisons.sort(key=lambda x: abs(float(x['pct_delta'] if x['pct_delta'] is not None else x['delta'])), reverse=True)
+        summaries.append({
+            'campaign_page_id': int(page['id']),
+            'campaign_name': page['campaign_name'],
+            'url': page['canonical_url'],
+            'final_url': page['final_url'],
+            'homepage_surface': page['homepage_surface'],
+            'homepage_position': page['homepage_position'],
+            'capture_status': page['capture_status'],
+            'skip_reason': page['skip_reason'],
+            'products_captured': len(links),
+            'new_unique': sum(1 for x in links if int(x['is_new_unique'] or 0)),
+            'compared': sum(1 for x in links if x['compare_status'] == 'compared'),
+            'captured_not_compared': sum(1 for x in links if x['compare_status'] == 'captured_not_compared'),
+            'top_comparisons': comparisons[:3],
+            'seasonal_baseline_excluded': seasonal_excluded,
+        })
+    return summaries
+
+
+def campaign_attributions_by_product_url(con: sqlite3.Connection, run_id: int) -> dict[str, list[str]]:
+    try:
+        rows = list(con.execute(
+            '''
+            SELECT l.canonical_product_url,l.product_url,cp.campaign_name,cp.homepage_surface,cp.homepage_position
+            FROM campaign_product_links l
+            JOIN campaign_pages cp ON cp.id=l.campaign_page_id
+            WHERE l.run_id=?
+            ORDER BY cp.campaign_order,cp.id,l.position_index
+            ''',
+            (run_id,),
+        ))
+    except sqlite3.Error:
+        return {}
+    out: dict[str, list[str]] = {}
+    for row in rows:
+        label = row['campaign_name'] or 'campaign'
+        if row['homepage_surface']:
+            label += f" ({surface_label(row['homepage_surface'])} #{row['homepage_position'] or 'n/a'})"
+        for url in {row['canonical_product_url'] or '', row['product_url'] or ''}:
+            key = normalize_text(url)
+            if not key:
+                continue
+            values = out.setdefault(key, [])
+            if label not in values:
+                values.append(label)
+    return out
+
+
 def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     where = 'WHERE run_id=?' if run_id is not None else ''
     params = (run_id,) if run_id is not None else ()
@@ -178,7 +285,8 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
         # Campaign placements are push evidence even though they do not carry product prices.
         if item_type == 'product' and not row['promo_label']:
             continue
-        merge_key = key if item_type == 'product' else f'{surface}:{row["position_index"] or 0}:{key}'
+        product_url_key = normalize_text(row['product_url']) if row['product_url'] else ''
+        merge_key = (product_url_key or key) if item_type == 'product' else f'{surface}:{row["position_index"] or 0}:{key}'
         item = merged.setdefault(merge_key, {
             'product': row['product_name'], 'regular_price': None, 'sale_price': None,
             'discount_percent': None, 'discount_text': None, 'promo_text': None, 'promo_label': None,
@@ -186,26 +294,34 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
             'position_index': row['position_index'], 'item_type': item_type,
             'target_type': promotion_target_type(row['evidence_text']),
         })
+        surfaces = item.setdefault('source_surfaces', [])
+        if surface not in surfaces:
+            surfaces.append(surface)
         item['latest_promotion_run_id'] = int(row['run_id'])
         if row['product_url']:
             item['competitor_url'] = row['product_url']
-        if row['sale_price'] is not None:
+        duplicate_is_weaker_campaign_row = surface == 'category_promo' and item.get('promo_label')
+        if row['sale_price'] is not None and (item['sale_price'] is None or not duplicate_is_weaker_campaign_row):
             item['sale_price'] = row['sale_price']
-        if row['regular_price'] is not None:
+        if row['regular_price'] is not None and (item['regular_price'] is None or not duplicate_is_weaker_campaign_row):
             item['regular_price'] = row['regular_price']
-        if row['discount_percent'] is not None:
+        if row['discount_percent'] is not None and (item['discount_percent'] is None or not duplicate_is_weaker_campaign_row):
             item['discount_percent'] = row['discount_percent']
-        if row['discount_text']:
+        if row['discount_text'] and (not item['discount_text'] or not duplicate_is_weaker_campaign_row):
             item['discount_text'] = row['discount_text']
-        if row['promo_text']:
+        if row['promo_text'] and (not item['promo_text'] or not duplicate_is_weaker_campaign_row):
             item['promo_text'] = row['promo_text']
-        if row['promo_label']:
+        if row['promo_label'] and (not item['promo_label'] or not duplicate_is_weaker_campaign_row):
             item['promo_label'] = row['promo_label']
     pushes = []
     for item in merged.values():
         if item['discount_percent'] is None and item['regular_price'] and item['sale_price'] is not None:
             item['discount_percent'] = round((item['regular_price'] - item['sale_price']) / item['regular_price'] * 100, 1)
         pushes.append(item)
+    if run_id is not None:
+        attributions = campaign_attributions_by_product_url(con, run_id)
+        for item in pushes:
+            item['source_campaigns'] = attributions.get(normalize_text(item.get('competitor_url')), [])
     deepest = sorted(
         [x for x in pushes if x.get('discount_percent') is not None],
         key=lambda x: x['discount_percent'], reverse=True,
@@ -372,6 +488,8 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
         out['promotion_observations'].append(item)
         if persist:
             add_find(con, run_id, None, None, 'hit_score', 'low', group['product'], item, {'competitor_url': group['url'], 'screenshot': 'unavailable — search evidence'})
+
+    out['campaign_capture_summaries'] = campaign_capture_summaries(con, run_id, flags)
 
     for cat in out['categories'].values():
         for group in cat.values():
@@ -734,6 +852,20 @@ def render_campaigns_table(campaigns: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
+def item_surface_label(item: dict[str, Any]) -> str:
+    surfaces = item.get('source_surfaces') or [item.get('surface')]
+    labels = []
+    for surface in surfaces:
+        label = surface_label(surface)
+        if label not in labels:
+            labels.append(label)
+    base = ' + '.join(labels) if labels else 'promotions page'
+    campaigns = item.get('source_campaigns') or []
+    if campaigns:
+        base += ' — ' + '; '.join(campaigns)
+    return base
+
+
 def render_promotions_table(products: list[dict[str, Any]]) -> str:
     if not products:
         return '- None captured.'
@@ -752,7 +884,7 @@ def render_promotions_table(products: list[dict[str, Any]]) -> str:
     for item in products:
         product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
         label = item.get('promo_label') or item.get('promo_text') or 'promoted placement'
-        prefix = f"| {surface_label(item.get('surface'))} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money(item.get('sale_price'))} |"
+        prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money(item.get('sale_price'))} |"
         if verified_discounts:
             prefix += f" {money(item.get('regular_price'))} | " + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%") + ' |'
         lines.append(prefix)
@@ -828,6 +960,35 @@ def render_needs_checking(items: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
+def render_campaign_product_summary(summaries: list[dict[str, Any]]) -> str:
+    if not summaries:
+        return ''
+    lines = [
+        '| Campaign | Capture | Products captured | New unique | Compared | Captured, not compared | Top matched WSL price gaps |',
+        '|---|---|---:|---:|---:|---:|---|',
+    ]
+    for item in summaries:
+        capture = item.get('capture_status') or 'unknown'
+        if item.get('skip_reason'):
+            capture += f" ({str(item['skip_reason']).replace('|', '/')})"
+        gaps = []
+        for comparison in item.get('top_comparisons') or []:
+            product = md_link((comparison.get('product') or 'product')[:80], comparison.get('product_url'))
+            delta = float(comparison.get('delta') or 0)
+            direction = 'dearer' if delta > 0 else 'cheaper' if delta < 0 else 'equal'
+            amount = f"${abs(delta):.2f} {direction}" if delta else 'equal'
+            unit = f"/{comparison['unit_type']}" if comparison.get('unit_type') else ''
+            gaps.append(f"{product}: WSL {amount}{unit}")
+        top = '<br>'.join(gaps) if gaps else 'n/a'
+        seasonal_note = ' Seasonal flag inherited; excluded from future baseline windows.' if item.get('seasonal_baseline_excluded') else ''
+        lines.append(
+            f"| {md_link(item.get('campaign_name') or 'campaign', item.get('final_url') or item.get('url'))} | {capture}{seasonal_note} | "
+            f"{item.get('products_captured', 0)} | {item.get('new_unique', 0)} | {item.get('compared', 0)} | "
+            f"{item.get('captured_not_compared', 0)} | {top} |"
+        )
+    return '\n'.join(lines)
+
+
 def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> str:
     rec_lines = []
     for index, rec in enumerate(prose.recommendations, 1):
@@ -837,6 +998,14 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
     promoted_products = [x for x in pushes if x.get('item_type') != 'campaign']
     excluded_navigation_tiles = int(analysis.get('excluded_navigation_tile_count') or 0)
     verified_discount_count = sum(1 for x in promoted_products if x.get('discount_percent') is not None)
+    campaign_summaries = analysis.get('campaign_capture_summaries') or []
+    campaign_section = ''
+    if campaign_summaries:
+        campaign_section = '\n### 1c. Campaign product capture\n\n' + render_campaign_product_summary(campaign_summaries) + '\n'
+    campaign_appendix_line = ''
+    if campaign_summaries:
+        overflow = sum(int(x.get('captured_not_compared') or 0) for x in campaign_summaries)
+        campaign_appendix_line = f"- Campaign product capture: {len(campaign_summaries)} campaign pages selected; captured, not compared overflow: {overflow}.\n"
     evidence_llm_paths = sorted({(x.get('evidence') or {}).get('llm_response') for x in analysis.get('price_gaps', []) + analysis.get('needs_checking', []) if (x.get('evidence') or {}).get('llm_response')})
     return f'''# Warehouse Stationery — Weekly Competitive Brief vs OfficeMax
 
@@ -852,7 +1021,7 @@ All prices in this section are GST-inclusive. Promotional ribbons are evidence o
 ### 1a. Campaigns
 
 {render_campaigns_table(campaigns)}
-
+{campaign_section}
 ### 1b. Promoted products
 
 {render_promotions_table(promoted_products)}
@@ -893,7 +1062,7 @@ These rows are manual_review and are not accepted findings.
 - Pushed placements: {len(pushes)} ({len(promoted_products)} promoted products, {len(campaigns)} homepage campaign placements); excluded navigation/category tiles: {excluded_navigation_tiles}; verified percentage discounts: {verified_discount_count}.
 - Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}; outside-our-range gaps are labelled but carry no stocking recommendation.
 - Trend metrics: {analysis.get('trend_metrics')}. Hit score: {analysis.get('hit_score')}.
-- WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Accepted matches without product-page price evidence: {analysis.get("accepted_without_product_page_price", 0)}.
+{campaign_appendix_line}- WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Accepted matches without product-page price evidence: {analysis.get("accepted_without_product_page_price", 0)}.
 - Screenshots: unavailable — search evidence for WSL matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_{analysis['run_id']}/officemax/` for pushed items.
 - LLM judge artifacts: {', '.join(f'`{x}`' for x in evidence_llm_paths) if evidence_llm_paths else 'n/a'}.
 '''
