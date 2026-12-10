@@ -277,7 +277,7 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
     params = (run_id,) if run_id is not None else ()
     rows = list(con.execute(
         '''SELECT run_id,product_name,brand,product_url,regular_price,sale_price,discount_percent,discount_text,
-                   promo_text,promo_label,surface,position_index,evidence_text
+                   promo_text,promo_label,start_date,end_date,surface,position_index,evidence_text
             FROM promotions ''' + where + (''' AND ''' if run_id is not None else '''WHERE ''') + '''lower(COALESCE(source_page_url,'')) NOT LIKE '%productsearch=specialsondiaries%' ORDER BY run_id,id''',
         params,
     ))
@@ -298,7 +298,7 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
         item = merged.setdefault(merge_key, {
             'product': row['product_name'], 'regular_price': None, 'sale_price': None,
             'discount_percent': None, 'discount_text': None, 'promo_text': None, 'promo_label': None,
-            'competitor_url': None, 'latest_promotion_run_id': None, 'surface': surface,
+            'start_date': None, 'end_date': None, 'competitor_url': None, 'latest_promotion_run_id': None, 'surface': surface,
             'position_index': row['position_index'], 'item_type': item_type,
             'target_type': promotion_target_type(row['evidence_text']),
         })
@@ -321,6 +321,10 @@ def merged_promotion_pushes(con: sqlite3.Connection, run_id: int | None = None) 
             item['promo_text'] = row['promo_text']
         if row['promo_label'] and (not item['promo_label'] or not duplicate_is_weaker_campaign_row):
             item['promo_label'] = row['promo_label']
+        if row['start_date'] and not item['start_date']:
+            item['start_date'] = row['start_date']
+        if row['end_date'] and not item['end_date']:
+            item['end_date'] = row['end_date']
     pushes = []
     for item in merged.values():
         if item['discount_percent'] is None and item['regular_price'] and item['sale_price'] is not None:
@@ -351,6 +355,13 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
     run_day = datetime.fromisoformat(meta['run_date_nz']).date()
     flags = seasonal(run_day)
     pushes, deepest = merged_promotion_pushes(con, run_id)
+    promotion_by_url = {
+        (row['product_url'] or '').strip(): row
+        for row in con.execute(
+            'SELECT product_url,discount_text,promo_text FROM promotions WHERE run_id=? AND product_url IS NOT NULL', (run_id,)
+        ).fetchall()
+        if row['product_url']
+    }
     homepage_tile_rows = list(con.execute(
         "SELECT * FROM promotions WHERE run_id=? AND surface='homepage_tile'", (run_id,)
     ))
@@ -422,9 +433,22 @@ def analyze(con: sqlite3.Connection, run_id: int, persist: bool = True) -> dict[
             if delta is not None:
                 label = unit_label(category, r['unit_type'], basis)
                 direction = 'ws_dearer' if delta > 0 else 'ws_cheaper' if delta < 0 else 'equal'
+                promo_row = promotion_by_url.get((r['curl'] or '').strip(), {})
+                multi_buy_text = None
+                for value in (promo_row['discount_text'] if promo_row else None, promo_row['promo_text'] if promo_row else None):
+                    if value and re.search(r'multi\s*buy|buy\s+\d+\+', str(value), re.I):
+                        multi_buy_text = str(value)
+                        break
                 item = {
                     'product': r['cn'], 'ws_candidate': r['wn'], 'category': category,
                     'basis': basis, 'unit_label': label, 'delta': delta, 'pct_delta': pct,
+                    'competitor_price_incl_gst': r['competitor_price_incl_gst'],
+                    'ws_price_incl_gst': r['ws_price_incl_gst'],
+                    'competitor_unit_price': r['competitor_unit_price'],
+                    'ws_unit_price': r['ws_unit_price'],
+                    'shelf_price_delta': r['shelf_price_delta'],
+                    'shelf_price_pct_delta': r['shelf_price_pct_delta'],
+                    'multi_buy_text': multi_buy_text,
                     'direction': direction, 'evidence': ev,
                 }
                 out['price_gaps'].append(item)
@@ -885,18 +909,21 @@ def render_promotions_table(products: list[dict[str, Any]]) -> str:
     verified_discounts = any(item.get('discount_percent') is not None or item.get('regular_price') is not None for item in products)
     if verified_discounts:
         lines = [
-            '| Surface | Position | Product | Promotion evidence | Current price inc GST | Was price inc GST | Verified % off |',
-            '|---|---:|---|---|---:|---:|---:|',
+            '| Surface | Position | Product | Promotion evidence | Offer / mechanic | Current price inc GST | Was price inc GST | Verified % off |',
+            '|---|---:|---|---|---|---:|---:|---:|',
         ]
     else:
         lines = [
-            '| Surface | Position | Product | Promotion evidence | Current price inc GST |',
-            '|---|---:|---|---|---:|',
+            '| Surface | Position | Product | Promotion evidence | Offer / mechanic | Current price inc GST |',
+            '|---|---:|---|---|---|---:|',
         ]
     for item in products:
         product = md_link(item['product'] or 'unknown', item.get('competitor_url'))
         label = item.get('promo_label') or item.get('promo_text') or 'promoted placement'
-        prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {money_inc_gst(item.get('sale_price'))} |"
+        offer = item.get('discount_text') or item.get('promo_text') or 'n/a'
+        if item.get('end_date'):
+            offer += f"; ends {item['end_date']}"
+        prefix = f"| {item_surface_label(item)} | {item.get('position_index') or 'n/a'} | {product} | {label} | {offer} | {money_inc_gst(item.get('sale_price'))} |"
         if verified_discounts:
             prefix += f" {money_inc_gst(item.get('regular_price'))} | " + ('n/a' if item.get('discount_percent') is None else f"{item['discount_percent']:.1f}%") + ' |'
         lines.append(prefix)
@@ -919,26 +946,225 @@ def render_deepest_discounts(deepest: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
+def _money(value: float | None) -> str:
+    return 'n/a' if value is None else f'${float(value):.2f} inc GST'
+
+
+def _plain_product_name(product: str | None, max_length: int = 78) -> str:
+    text = re.sub(r'\s+', ' ', (product or '').strip())
+    text = re.sub(r'^OfficeMax\s+', '', text, flags=re.I)
+    if len(text) <= max_length:
+        return text
+    cut = text[:max_length].rsplit(' ', 1)[0].rstrip(',;:-')
+    return cut + '…'
+
+
+def _item_shelf_values(item: dict[str, Any]) -> tuple[float | None, float | None, float | None, float | None]:
+    comp = item.get('competitor_price_incl_gst')
+    ws = item.get('ws_price_incl_gst')
+    if comp is None or ws is None:
+        return None, None, None, None
+    comp = float(comp)
+    ws = float(ws)
+    delta = ws - comp
+    pct = (100.0 * delta / comp) if comp else None
+    return comp, ws, delta, pct
+
+
+def _pack_count(text: str | None) -> int | None:
+    match = re.search(r'\b(?:pack|box|carton)\s+of\s+(\d+)\b|\b(\d+)\s*pack\b', text or '', re.I)
+    if not match:
+        return None
+    return int(match.group(1) or match.group(2))
+
+
+def _pack_counts_compatible(item: dict[str, Any]) -> bool:
+    comp_pack = _pack_count(str(item.get('product') or ''))
+    ws_pack = _pack_count(str(item.get('ws_candidate') or ''))
+    return comp_pack == ws_pack
+
+
+def _unit_measure_label(unit_label: str | None) -> str:
+    label = (unit_label or 'unit').replace('$/', '').strip() or 'unit'
+    return 'item_unit' if label == 'item' else label
+
+
+def _comparison_price_values(item: dict[str, Any], prefer_shelf: bool = False) -> tuple[float | None, float | None, float | None, float | None, str]:
+    comp_shelf, ws_shelf, shelf_delta, shelf_pct = _item_shelf_values(item)
+    if prefer_shelf and comp_shelf is not None and _pack_counts_compatible(item):
+        return comp_shelf, ws_shelf, shelf_delta, shelf_pct, 'item'
+    comp_unit = item.get('competitor_unit_price')
+    ws_unit = item.get('ws_unit_price')
+    if comp_unit is not None and ws_unit is not None:
+        comp = float(comp_unit)
+        ws = float(ws_unit)
+        delta = ws - comp
+        pct = 100.0 * delta / comp if comp else None
+        return comp, ws, delta, pct, _unit_measure_label(item.get('unit_label'))
+    if comp_shelf is not None:
+        return comp_shelf, ws_shelf, shelf_delta, shelf_pct, 'item'
+    return None, None, None, None, _unit_measure_label(item.get('unit_label'))
+
+
+def _measure_qualifier(measure: str) -> str:
+    if measure == 'item':
+        return ''
+    if measure == 'item_unit':
+        return ' per item'
+    return f' per {measure}'
+
+
+def _format_gap_percent(pct: float | None) -> str:
+    if pct is None:
+        return 'n/a'
+    rounded = round(float(pct), 1)
+    if rounded.is_integer():
+        return f'{int(rounded)}%'
+    return f'{rounded:.1f}%'
+
+
+def _multi_buy_comparison(item: dict[str, Any]) -> str:
+    text = str(item.get('multi_buy_text') or '')
+    match = re.search(r'(\d+)\+\s+\$(\d+(?:\.\d+)?)\s+inc\s+GST', text, re.I)
+    if not match:
+        return ''
+    threshold, price_text = match.groups()
+    multi_price = float(price_text)
+    _comp, ws, _delta, _pct = _item_shelf_values(item)
+    comparison = f"OfficeMax's {threshold}+ multi-buy price is {_money(multi_price)} each"
+    if ws is not None:
+        difference = ws - multi_price
+        if difference > 0:
+            comparison += f', {_money(difference)} below the WS shelf price'
+        elif difference < 0:
+            comparison += f', {_money(abs(difference))} above the WS shelf price'
+    return comparison + '.'
+
+
+def manager_price_headline(item: dict[str, Any]) -> str:
+    comp, ws, delta, pct, measure = _comparison_price_values(item, prefer_shelf=True)
+    product = _plain_product_name(item.get('product'))
+    direction = 'dearer' if item.get('direction') == 'ws_dearer' else 'cheaper' if item.get('direction') == 'ws_cheaper' else 'the same price'
+    if comp is not None and ws is not None and direction != 'the same price':
+        qualifier = _measure_qualifier(measure)
+        sentence = f'WS is {_format_gap_percent(abs(pct) if pct is not None else None)} {direction} on {product} ({_money(ws)} vs {_money(comp)}{qualifier}).'
+    else:
+        amount = abs(float(item.get('delta') or 0.0))
+        pct_value_abs = abs(float(item.get('pct_delta') or 0.0))
+        basis = item.get('unit_label') or item.get('basis') or 'comparison unit'
+        sentence = f'WS is {_format_gap_percent(pct_value_abs)} {direction} on {product} ({_money(amount)} per {basis}).'
+    multi = _multi_buy_comparison(item)
+    return sentence + (' ' + multi if multi else '')
+
+def render_manager_overview(analysis: dict[str, Any]) -> str:
+    gaps = [x for x in analysis.get('price_gaps', []) if x.get('direction') in {'ws_dearer', 'ws_cheaper'}]
+    gaps.sort(key=lambda x: abs(float(x.get('shelf_price_pct_delta') if x.get('shelf_price_pct_delta') is not None else x.get('pct_delta') or 0)), reverse=True)
+    lines = ['## Manager overview', '']
+    if gaps:
+        for item in gaps[:3]:
+            lines.append('- ' + manager_price_headline(item))
+    else:
+        lines.append('- No accepted price gaps were available for this run.')
+    skipped = [
+        x for x in analysis.get('campaign_capture_summaries', [])
+        if x.get('capture_status') == 'skipped' and 'robots_disallowed' in str(x.get('skip_reason') or '')
+    ]
+    if skipped:
+        names = '; '.join(campaign_display_name(x.get('campaign_name')) for x in skipped)
+        lines.append(f'- Compliance note: {names} was excluded from this report because its target URL is disallowed by robots.txt.')
+    checks = gaps[:3]
+    if checks:
+        lines.extend(['', '### Suggested checks', ''])
+        for index, item in enumerate(checks, 1):
+            product = _plain_product_name(item.get('product'))
+            lines.append(f'{index}. Shelf-ticket and pack-size check: {product}.')
+    return '\n'.join(lines)
+
+
+def _manager_price_rows(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: dict[str, dict[str, Any]] = {}
+    for item in analysis.get('price_gaps', []):
+        comp, ws, delta, pct, measure = _comparison_price_values(item)
+        if delta is None:
+            continue
+        row = rows.setdefault(item.get('category') or 'unknown', {'category': item.get('category') or 'unknown', 'items': [], 'deltas': [], 'pcts': [], 'measures': set()})
+        row['items'].append(item)
+        row['measures'].add(measure)
+        row['deltas'].append(float(delta))
+        if pct is not None:
+            row['pcts'].append(float(pct))
+    out = []
+    for row in rows.values():
+        row['mean_delta'] = sum(row['deltas']) / len(row['deltas'])
+        row['mean_pct'] = sum(row['pcts']) / len(row['pcts']) if row['pcts'] else None
+        out.append(row)
+    out.sort(key=lambda row: (0 if row['mean_delta'] > 0 else 1 if row['mean_delta'] == 0 else 2, -abs(row['mean_delta'])))
+    return out
+
+
+def _ws_result_label(mean_delta: float) -> str:
+    if mean_delta > 0:
+        return '<span style="color:#b42318">WS dearer</span>'
+    if mean_delta < 0:
+        return '<span style="color:#067647">WS cheaper</span>'
+    return 'Equal'
+
+
 def render_price_gap_section(analysis: dict[str, Any]) -> str:
-    lines = ['Accepted matches only. WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings.', '', '**Category roll-ups — signed means, grouped only within the same unit:**']
+    lines = [
+        'Accepted matches only. WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Positive gaps mean WS is dearer.',
+        '',
+        '| Category | Products | Result | Typical gap |',
+        '|---|---:|---|---|',
+    ]
+    rows = _manager_price_rows(analysis)
+    if not rows:
+        lines.append('| none | 0 products | n/a | n/a |')
+    for row in rows:
+        count = len(row['items'])
+        product_count = '1 product' if count == 1 else f'{count} products'
+        mean_delta = float(row['mean_delta'])
+        mean_pct = row.get('mean_pct')
+        sign = '+' if mean_delta > 0 else '-' if mean_delta < 0 else ''
+        measure = next(iter(row['measures'])) if len(row['measures']) == 1 else 'comparison unit'
+        qualifier = _measure_qualifier(measure)
+        if count == 1:
+            item = row['items'][0]
+            comp, ws, delta, pct, item_measure = _comparison_price_values(item)
+            item_qualifier = _measure_qualifier(item_measure)
+            typical = f'WS {_money(ws)} vs OfficeMax {_money(comp)}{item_qualifier}; gap {sign}${abs(delta):.2f} inc GST ({_format_gap_percent(abs(pct) if pct is not None else None)})'
+        else:
+            typical = f'typically {sign}${abs(mean_delta):.2f} inc GST ({_format_gap_percent(abs(mean_pct) if mean_pct is not None else None)}){qualifier}'
+        lines.append(f"| {row['category']} | {product_count} | {_ws_result_label(mean_delta)} | {typical} |")
+
+    lines.extend(['', '<details>', '<summary>Method detail</summary>', ''])
+    lines.append('Exact roll-ups are grouped only within the same comparison unit. Positive differences mean WS is dearer.')
     for category, groups in analysis.get('categories', {}).items():
         for unit, group in groups.items():
             lines.append(
-                f"- **{category}** — {unit}: {group['rows']} rows; WSL cheaper {group['ws_cheaper']}, "
-                f"WSL dearer {group['ws_dearer']}, equal {group['equal']}; signed mean Δ {signed_number(group.get('signed_mean_delta'))}; "
-                f"mean Δ% {pct_value(group.get('mean_pct_delta'))}"
+                f"- **{category}** — {unit}: {group['rows']} rows; WS cheaper {group['ws_cheaper']}, "
+                f"WS dearer {group['ws_dearer']}, equal {group['equal']}; mean dollar difference {signed_number(group.get('signed_mean_delta'))}; "
+                f"mean percentage difference {pct_value(group.get('mean_pct_delta'))}"
             )
     lines.extend(['', '**Line-level findings:**'])
     for item in analysis.get('price_gaps', []):
         ev = item.get('evidence', {})
-        direction = 'WSL dearer' if item.get('direction') == 'ws_dearer' else 'WSL cheaper' if item.get('direction') == 'ws_cheaper' else 'equal'
+        direction = 'WS dearer' if item.get('direction') == 'ws_dearer' else 'WS cheaper' if item.get('direction') == 'ws_cheaper' else 'equal'
+        comp, ws, shelf_delta, shelf_pct, measure = _comparison_price_values(item, prefer_shelf=True)
+        if comp is not None and ws is not None:
+            sign = '+' if shelf_delta > 0 else '-' if shelf_delta < 0 else ''
+            qualifier = _measure_qualifier(measure)
+            detail = f"WS {_money(ws)}; OfficeMax {_money(comp)}{qualifier}; difference {sign}${abs(shelf_delta):.2f} inc GST ({_format_gap_percent(abs(shelf_pct) if shelf_pct is not None else None)})"
+        else:
+            detail = f"{item['unit_label']} difference **{signed_number(item.get('delta'))}**, percentage difference **{pct_value(item.get('pct_delta'))}**"
+        multi = _multi_buy_comparison(item)
         lines.append(
             f"- **{direction}** — {md_link(item['product'], ev.get('competitor_url'))} vs "
             f"{md_link(item.get('ws_candidate') or 'WSL candidate', ev.get('ws_url'))}: "
-            f"{item['unit_label']} Δ **{signed_number(item.get('delta'))}**, Δ% **{pct_value(item.get('pct_delta'))}**."
+            f"{detail}." + (f' {multi}' if multi else '')
         )
+    lines.extend(['', '</details>'])
     return '\n'.join(lines)
-
 
 def render_gap_items(items: list[dict[str, Any]]) -> str:
     if not items:
@@ -988,9 +1214,9 @@ def render_campaign_product_summary(summaries: list[dict[str, Any]]) -> str:
             product = md_link((comparison.get('product') or 'product')[:80], comparison.get('product_url'))
             delta = float(comparison.get('delta') or 0)
             direction = 'dearer' if delta > 0 else 'cheaper' if delta < 0 else 'equal'
-            amount = f"${abs(delta):.2f} {direction}" if delta else 'equal'
-            unit = f"/{comparison['unit_type']}" if comparison.get('unit_type') else ''
-            gaps.append(f"{product}: WSL {amount}{unit}")
+            amount = f"${abs(delta):.2f} inc GST {direction}" if delta else 'equal'
+            unit = f" per {comparison['unit_type']}" if comparison.get('unit_type') else ''
+            gaps.append(f"{product}: WS is {amount}{unit}")
         top = '<br>'.join(gaps) if gaps else 'n/a'
         seasonal_note = ' Seasonal flag inherited; excluded from future baseline windows.' if item.get('seasonal_baseline_excluded') else ''
         lines.append(
@@ -1019,10 +1245,17 @@ def render_campaign_cap_allocation(summaries: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
+def manager_friendly_phrasing(text: str) -> str:
+    text = re.sub(r'#1 promoted product', 'first card on /promotions', text, flags=re.I)
+    text = re.sub(r'\s+and campaign product placement', '', text, flags=re.I)
+    text = re.sub(r'campaign product placement labels', 'promo labels', text, flags=re.I)
+    return text
+
+
 def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> str:
     rec_lines = []
     for index, rec in enumerate(prose.recommendations, 1):
-        rec_lines.append(f'{index}. **Manager suggestion —** {rec.text.strip()}')
+        rec_lines.append(f'{index}. **Manager suggestion —** {manager_friendly_phrasing(rec.text.strip())}')
     pushes = analysis.get('promotion_pushes', [])
     campaigns = [x for x in pushes if x.get('item_type') == 'campaign']
     promoted_products = [x for x in pushes if x.get('item_type') != 'campaign']
@@ -1045,9 +1278,11 @@ def render_deterministic_brief(analysis: dict[str, Any], prose: BriefProse) -> s
 **Week of:** {analysis['week_of_label']}
 **Prepared by:** {PREPARED_BY}
 
+{render_manager_overview(analysis)}
+
 ## 1. What competitors are pushing
 
-{' '.join(x.text.strip() for x in prose.summary_sentences)}
+{' '.join(manager_friendly_phrasing(x.text.strip()) for x in prose.summary_sentences)}
 
 All prices in this section are GST-inclusive. Promotional ribbons are evidence of promoted items, but a percentage discount is recorded only when explicit was/now evidence exists. GST-inclusive and GST-exclusive representations of the same selling price are not discounts. {discount_columns_note(promoted_products)}
 
@@ -1095,7 +1330,8 @@ These rows are manual_review and are not accepted findings.
 - Pushed placements: {len(pushes)} ({len(promoted_products)} promoted products, {len(campaigns)} homepage campaign placements); excluded navigation/category tiles: {excluded_navigation_tiles}; verified percentage discounts: {verified_discount_count}.
 - Accepted matches: {analysis.get('accepted', 0)}; needs checking: {len(analysis.get('needs_checking', []))}; confirmed gaps: {len(analysis.get('gaps_confirmed', []))}; possible gaps: {len(analysis.get('gaps_possible', []))}; different-material alternatives: {len(analysis.get('different_material_alternatives', []))}; outside-our-range gaps are labelled but carry no stocking recommendation.
 - Trend metrics: {analysis.get('trend_metrics')}. Hit score: {analysis.get('hit_score')}.
-{campaign_appendix_line}- WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Accepted matches without product-page price evidence: {analysis.get("accepted_without_product_page_price", 0)}.
+{campaign_appendix_line}- Compliance: campaigns marked robots_disallowed are excluded from report facts and evaluation as disclosed incidents.
+- WSL price findings use product-page JSON-LD prices fetched for this run; search-snippet prices are excluded from findings. Accepted matches without product-page price evidence: {analysis.get("accepted_without_product_page_price", 0)}.
 - Screenshots: unavailable — search evidence for WSL matches. OfficeMax product screenshots/HTML artifacts exist under `data/run_{analysis['run_id']}/officemax/` for pushed items.
 - LLM judge artifacts: {', '.join(f'`{x}`' for x in evidence_llm_paths) if evidence_llm_paths else 'n/a'}.
 '''

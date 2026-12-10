@@ -36,6 +36,8 @@ class PromotionRecord(BaseModel):
     promo_label: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+    promo_start: str | None = None
+    promo_end: str | None = None
     currency: str | None = 'NZD'
     evidence_text: str
     source_page_url: str | None = None
@@ -328,11 +330,20 @@ def normalize_promotion_price_record(item: PromotionRecord, embedded: list[dict[
     }
 
 
+def freebie_script_details(html: str) -> dict[str, Any]:
+    """Extract the global free-gift script details when present in saved OfficeMax HTML."""
+    targets_match = re.search(r'var\s+TARGET_PRODUCTS\s*=\s*\[(.*?)\]', html or '', re.I | re.S)
+    targets = re.findall(r'["\'](\d{5,})["\']', targets_match.group(1)) if targets_match else []
+    end_match = re.search(r'END_DATE\s*=\s*new\s+Date\(["\'](\d{4}-\d{2}-\d{2})', html or '', re.I)
+    return {'target_codes': targets, 'end_date': end_match.group(1) if end_match else None, 'offer_text': 'Free gift'}
+
+
 def apply_card_quantity_breaks(result: ExtractionResult, html: str) -> None:
     """Populate multi-buy mechanics from saved OfficeMax product-card data.
 
     These are quantity promotions, never was/now prices.
     """
+    freebie=freebie_script_details(html)
     starts=list(re.finditer(r'<div\b(?=[^>]*\bclass=["\'][^"\']*\bproduct\b)(?=[^>]*\bdata-role=["\']product["\'])[^>]*>',html or '',re.I))
     blocks=[]
     for i,m in enumerate(starts):
@@ -350,6 +361,11 @@ def apply_card_quantity_breaks(result: ExtractionResult, html: str) -> None:
             item.discount_text=text
             if item.promo_text and item.promo_text.strip().upper() in {'PROMO','HOT PRICE','MULTI-BUY OFFER','FREEBIE','CLEARANCE'}:
                 item.promo_text=text
+        if (item.promo_label or '').upper() == 'FREEBIE' and (not item.promo_text or item.promo_text.strip().upper() == 'FREEBIE'):
+            item.promo_text = freebie['offer_text']
+        if code in freebie['target_codes'] and freebie['end_date'] and not item.end_date:
+            item.end_date = freebie['end_date']
+            item.promo_end = freebie['end_date']
 
 
 def product_link_priority(link: dict[str, str]) -> int:

@@ -365,3 +365,16 @@ class Run46ComplianceExclusionTests(unittest.TestCase):
     def test_save_percent_ribbon_is_canonical(self):
         from ws_analyst.extraction import canonical_ribbon_label
         self.assertEqual(canonical_ribbon_label('/Themes/OMX/theme-client-updates/img/ribbons/Overrides_25_/Save25-ca1bf4f0-2109-47a0-afbf-c201671916ab.png'), 'SAVE 25%')
+
+class Run46FreebieDetailTests(unittest.TestCase):
+    def test_freebie_offer_text_and_script_end_date_extraction(self):
+        from ws_analyst.extraction import freebie_script_details
+        html = Path('data/manual/extraction_evidence/run_46/campaign_01_cafe_catering_deals.html').read_text(errors='ignore')
+        details = freebie_script_details(html)
+        self.assertEqual(details['offer_text'], 'Free gift')
+        self.assertEqual(details['end_date'], '2027-01-06')
+        self.assertIn('12593047', details['target_codes'])
+        rows = parse_campaign_product_cards(html, 'https://www.officemax.co.nz/promotions?cat=cafe-catering')
+        self.assertEqual(rows[2]['promo_label'], 'FREEBIE')
+        self.assertEqual(rows[2]['promo_text'], 'Free gift')
+        self.assertIsNone(rows[2]['end_date'])  # Moccona is not one of the scripted target products

@@ -129,8 +129,32 @@ class AnalysisTests(unittest.TestCase):
             }],
         })
         self.assertIn('WSL price findings', text)
-        self.assertIn('WSL dearer', text)
-        self.assertNotRegex(text, r'\bWS (?:prices|dearer|cheaper|candidate)\b')
+        self.assertIn('WS dearer', text)
+        self.assertIn('<summary>Method detail</summary>', text)
+
+
+    def test_manager_price_gap_table_uses_plain_money_and_shelf_comparison(self):
+        from ws_analyst.analysis import render_manager_overview, render_price_gap_section
+        analysis = {
+            'campaign_capture_summaries': [],
+            'categories': {'packaging tape': {'$/m': {'rows': 1, 'ws_cheaper': 0, 'ws_dearer': 1, 'equal': 0, 'signed_mean_delta': 0.0087, 'mean_pct_delta': 15.48}}},
+            'price_gaps': [{
+                'product': 'OfficeMax Medium Duty Packaging Tape 48mm x 100m Clear', 'ws_candidate': 'WS Packaging Tape Clear',
+                'category': 'packaging tape', 'direction': 'ws_dearer', 'unit_label': '$/m', 'delta': 0.0087, 'pct_delta': 15.48,
+                'competitor_price_incl_gst': 5.62, 'ws_price_incl_gst': 6.49,
+                'multi_buy_text': 'Multi Buy 6+ $4.01 inc GST / $3.49 ex GST each', 'evidence': {},
+            }],
+        }
+        overview = render_manager_overview(analysis)
+        self.assertIn('WS is 15.5% dearer', overview)
+        self.assertIn('$6.49 inc GST vs $5.62 inc GST', overview)
+        self.assertIn("6+ multi-buy price is $4.01 inc GST each", overview)
+        self.assertIn('Suggested checks', overview)
+        section = render_price_gap_section(analysis)
+        self.assertIn('| Category | Products | Result | Typical gap |', section)
+        self.assertIn('1 product', section)
+        self.assertIn('WS $6.49 inc GST vs OfficeMax $5.62 inc GST', section)
+        self.assertNotIn('signed mean Δ', section)
 
     def test_price_direction_check_accepts_matching_direction_and_negation(self):
         facts = self.price_gap_facts_fixture()
@@ -227,7 +251,7 @@ class AnalysisTests(unittest.TestCase):
         }
         prose = BriefProse(summary_sentences=[CitedProseText(text='Qualitative summary.', fact_ids=['PC1'])], recommendations=[CitedProseText(text='Review pricing.', fact_ids=['PG1']), CitedProseText(text='Check gaps.', fact_ids=['CG1']), CitedProseText(text='Resolve reviews.', fact_ids=['NC1'])])
         text = render_deterministic_brief(analysis, prose)
-        self.assertIn('| promotions page | n/a | [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | $22.99 inc GST |', text)
+        self.assertIn('| promotions page | n/a | [OfficeMax A4 card](https://example.com/a4) | HOT PRICE | n/a | $22.99 inc GST |', text)
         self.assertIn('Current price inc GST', text)
         self.assertIn('Was/% off columns are omitted', text)
         self.assertIn('none verified', text)

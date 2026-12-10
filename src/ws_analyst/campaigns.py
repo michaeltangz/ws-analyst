@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 from .db import insert_campaign_page, insert_page_visit
 from .placement import canonical_target_url, is_probable_product_url
-from .extraction import canonical_ribbon_label, quantity_breaks_from_block, quantity_break_text
+from .extraction import canonical_ribbon_label, quantity_breaks_from_block, quantity_break_text, freebie_script_details
 from .politeness import RateLimiter, fetch_robots, pipeline_user_agent
 
 CAMPAIGN_TARGET_TYPES = {'promotion_category', 'category_or_campaign', 'search_or_campaign'}
@@ -162,6 +162,7 @@ def parse_campaign_product_cards(
     content beyond the supplied rendered HTML is considered.
     """
     starts = list(CARD_START_RE.finditer(html or ''))
+    freebie = freebie_script_details(html)
     rows: list[dict[str, Any]] = []
     for index, match in enumerate(starts[:max_cards], 1):
         end = starts[index].start() if index < len(starts) else len(html)
@@ -175,6 +176,8 @@ def parse_campaign_product_cards(
             continue
         ribbon_label = _ribbon_label(block)
         quantity_text = quantity_break_text(quantity_breaks_from_block(block))
+        offer_text = quantity_text or (freebie['offer_text'] if ribbon_label == 'FREEBIE' else None) or ribbon_label or 'CAMPAIGN PLACEMENT'
+        promo_end = freebie['end_date'] if product_code in freebie['target_codes'] else None
         rows.append({
             'product_name': name[:500],
             'product_url': product_url,
@@ -186,7 +189,11 @@ def parse_campaign_product_cards(
             'discount_text': quantity_text,
             'discount_percent': None,
             'promo_label': ribbon_label or 'CAMPAIGN PLACEMENT',
-            'promo_text': quantity_text or ribbon_label or 'CAMPAIGN PLACEMENT',
+            'promo_text': offer_text,
+            'start_date': None,
+            'end_date': promo_end,
+            'promo_start': None,
+            'promo_end': promo_end,
             'currency': 'NZD',
             'surface': 'category_promo',
             'position_index': index,
