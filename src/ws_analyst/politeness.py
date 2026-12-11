@@ -213,6 +213,8 @@ CHALLENGE_PATTERNS = [
         r'f5 networks',
         r'bot detection',
         r'challenge-platform',
+        # JS interstitial seen on whitcoulls.co.nz (2026-12-11 recon): HTTP 200, <title>Client Challenge</title>.
+        r'client challenge',
     ]
 ]
 
