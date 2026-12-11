@@ -5,6 +5,10 @@ data/*
 !data/manual/**
 data/manual/*.bak*
 data/manual/matcher_truth_machine_output.csv
+# Raw retailer HTML/screenshots (and their local manifests) used as test evidence: never publish.
+data/manual/extraction_evidence/*/*.html
+data/manual/extraction_evidence/*/*.png
+data/manual/extraction_evidence/*/manifest.json
 __pycache__/
 *.pyc
 .pytest_cache/
