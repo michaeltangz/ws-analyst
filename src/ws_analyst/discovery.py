@@ -170,6 +170,9 @@ def discover_retailer_pages(
 
     browser_config = config['browser']
     domains = allowed_domains_for(site['website'])
+    # browser-use 1.0 has no user-agent option; the chromium wrapper reads this variable
+    # and passes --user-agent, so the honest configured UA is sent on every request.
+    os.environ['WS_ANALYST_USER_AGENT'] = pipeline_user_agent(config)
     browser = Browser(
         'chromium',
         headless=bool(browser_config['headless']),

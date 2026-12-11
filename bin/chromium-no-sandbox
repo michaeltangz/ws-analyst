@@ -1,4 +1,9 @@
 #!/bin/sh
 # Chrome for Testing cannot use its sandbox on this Ubuntu/AppArmor VPS kernel.
 # Keep the browser confined to the unprivileged analyst account instead.
+# If WS_ANALYST_USER_AGENT is set, send that (honest, configured) user agent on
+# every request; browser-use cannot set a user agent itself.
+if [ -n "$WS_ANALYST_USER_AGENT" ]; then
+  exec /home/analyst/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome --no-sandbox --user-agent="$WS_ANALYST_USER_AGENT" "$@"
+fi
 exec /home/analyst/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome --no-sandbox "$@"
