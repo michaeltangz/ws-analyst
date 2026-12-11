@@ -2,8 +2,9 @@
 .venv/
 data/*
 !data/manual/
-!data/manual/*.csv
-!data/manual/*.md
+!data/manual/**
+data/manual/*.bak*
+data/manual/matcher_truth_machine_output.csv
 __pycache__/
 *.pyc
 .pytest_cache/
