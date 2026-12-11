@@ -14,6 +14,7 @@ from typing import Any
 
 from PIL import Image
 
+from .product_images import compared_pair_product_rows, init_product_image_schema, jsonld_description
 from .analysis import (
     campaign_display_name,
     _item_shelf_values,
@@ -282,6 +283,146 @@ def homepage_html(rows: list[dict[str, Any]], image: str) -> str:
             (f'<div><img class="homeimg" src="{image}" alt="Saved OfficeMax homepage screenshot"></div>' if image else '') + '</div>')
 
 
+def shortened_url(url: str | None) -> str:
+    if not url:
+        return ''
+    parts = re.split(r'(?=https?://)', url)[-1]
+    from urllib.parse import urlsplit
+    parsed = urlsplit(parts)
+    host = parsed.netloc.removeprefix('www.')
+    segments = [x for x in parsed.path.split('/') if x]
+    tail = segments[-1] if segments else ''
+    return host + '/…/' + tail if tail else host
+
+
+def truncate_text(text: str | None, limit: int = 170) -> str:
+    clean = re.sub(r'\s+', ' ', text or '').strip()
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit - 1].rstrip() + '…'
+
+
+def pct_gap_text(value: float | None) -> str:
+    if value is None:
+        return 'gap n/a'
+    return f'{float(value):+.1f}% gap'
+
+
+def pair_match_row(con: sqlite3.Connection, run_id: int, comp_row: sqlite3.Row | None, ws_row: sqlite3.Row | None) -> sqlite3.Row | None:
+    if comp_row is None or ws_row is None:
+        return None
+    return con.execute(
+        """
+        SELECT * FROM product_matches
+        WHERE run_id=? AND competitor_product_id=? AND ws_product_id=?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (run_id, int(comp_row['id']), int(ws_row['id'])),
+    ).fetchone()
+
+
+def cached_thumbnail(con: sqlite3.Connection, retailer_key: str, sku: str | None) -> tuple[str, str] | None:
+    """Return (css_class, css_rule) for a cached compressed thumbnail, if present."""
+    if not sku:
+        return None
+    row = con.execute(
+        "SELECT * FROM product_images WHERE retailer_key=? AND sku=? AND fetch_status='fetched'",
+        (retailer_key, sku.upper().replace(' ', '')),
+    ).fetchone()
+    if row is None or not row['compressed_path']:
+        return None
+    path = Path(row['compressed_path'])
+    if not path.exists():
+        return None
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    klass = 'thumb-img-' + digest
+    payload = base64.b64encode(data).decode('ascii')
+    return klass, f'.{klass}{{background-image:url("data:image/jpeg;base64,{payload}")}}'
+
+
+def product_link_card(
+    con: sqlite3.Connection,
+    retailer_key: str,
+    retailer_label: str,
+    product_row: sqlite3.Row | None,
+    fallback_name: str | None,
+    fallback_url: str | None,
+    fallback_price: float | None,
+    css_rules: dict[str, str],
+) -> tuple[str, bool]:
+    name = (product_row['name'] if product_row is not None else fallback_name) or 'Product unavailable'
+    url = (product_row['product_url'] if product_row is not None else fallback_url) or ''
+    price = product_row['price'] if product_row is not None and product_row['price'] is not None else fallback_price
+    description = jsonld_description(product_row['jsonld_json']) if product_row is not None else ''
+    sku = ''
+    if product_row is not None:
+        sku = product_row['sku'] or product_row['product_code'] or ''
+    thumb = cached_thumbnail(con, retailer_key, sku)
+    if thumb:
+        klass, rule = thumb
+        css_rules[klass] = rule
+        thumb_html = f'<span class="pair-thumb {klass}" role="img" aria-label="{esc(name)} thumbnail"></span>'
+    else:
+        thumb_html = '<span class="pair-thumb pair-thumb-empty" role="img" aria-label="No cached product image">no<br>image</span>'
+    badge_class = 'om-badge' if retailer_key == 'officemax' else 'ws-badge'
+    card_html = (
+        f'<a class="product-link-card" href="{esc(url)}" target="_blank" rel="noopener noreferrer">'
+        f'{thumb_html}<span class="pair-copy"><span class="retailer-badge {badge_class}">{esc(retailer_label)}</span>'
+        f'<span class="pair-product">{esc(name)}</span>'
+        f'<span class="pair-desc">{esc(truncate_text(description)) if description else "No saved JSON-LD description."}</span>'
+        f'<span class="pair-price">{money_inc(float(price) if price is not None else None)}</span>'
+        f'<span class="pair-url">{esc(shortened_url(url))}</span>'
+        '</span></a>'
+    )
+    return card_html, thumb is not None
+
+
+def compared_pair_cards_html(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any]) -> tuple[str, str, dict[str, int]]:
+    pairs = compared_pair_product_rows(con, analysis)
+    css_rules: dict[str, str] = {}
+    cards: list[str] = []
+    stats = {'pairs': len(pairs), 'cached_thumbnails': 0, 'placeholder_thumbnails': 0}
+    stats['image_requests_this_run'] = int(con.execute(
+        "select count(*) from product_images where run_id=? and fetch_status in ('fetched','fetch_failed')",
+        (run_id,),
+    ).fetchone()[0])
+    for pair in pairs:
+        item = pair['item']
+        status = pair['status']
+        evidence = item.get('evidence') or {}
+        comp_row = pair['competitor_row']
+        ws_row = pair['ws_row']
+        comp_card, comp_cached = product_link_card(
+            con, 'officemax', 'OfficeMax', comp_row, item.get('product'), evidence.get('competitor_url'),
+            item.get('competitor_price_incl_gst'), css_rules,
+        )
+        ws_card, ws_cached = product_link_card(
+            con, 'warehousestationery', 'Warehouse Stationery', ws_row,
+            item.get('ws_candidate') or item.get('candidate'), evidence.get('ws_url'), item.get('ws_price_incl_gst'), css_rules,
+        )
+        stats['cached_thumbnails'] += int(comp_cached) + int(ws_cached)
+        stats['placeholder_thumbnails'] += 2 - int(comp_cached) - int(ws_cached)
+        match = pair_match_row(con, run_id, comp_row, ws_row)
+        if status == 'accepted':
+            gap_value = item.get('pct_delta')
+            status_label = 'Accepted comparison'
+        else:
+            gap_value = match['shelf_price_pct_delta'] if match is not None else None
+            status_label = 'Needs checking'
+        direction = ''
+        if status == 'accepted':
+            direction = ' · WS dearer' if item.get('direction') == 'ws_dearer' else ' · WS cheaper' if item.get('direction') == 'ws_cheaper' else ''
+        status_class = 'status-accepted' if status == 'accepted' else 'status-needs'
+        gap_label = pct_gap_text(gap_value) if status == 'accepted' else pct_gap_text(gap_value).replace(' gap', ' shelf gap')
+        meta = (
+            f'<div class="pair-meta"><span class="pair-gap">{esc(gap_label)}{esc(direction)}</span>'
+            f'<span class="pair-status {status_class}">{esc(status_label)}</span></div>'
+        )
+        cards.append(f'<div class="pair-grid">{comp_card}{meta}{ws_card}</div>')
+    return '<div class="pair-list">' + ''.join(cards) + '</div>', ''.join(css_rules.values()), stats
+
+
 def price_comparison_table(analysis: dict[str, Any]) -> str:
     rows = []
     for item in analysis.get('price_gaps', []):
@@ -305,6 +446,7 @@ def price_comparison_table(analysis: dict[str, Any]) -> str:
 
 
 def render_full_report_html(con: sqlite3.Connection, run_id: int, analysis: dict[str, Any], canonical_markdown: str, data_dir: Path) -> str:
+    init_product_image_schema(con)
     pushes = product_rows(analysis)
     gaps = analysis.get('price_gaps', [])
     rows = campaign_status_rows(con, run_id, analysis)
@@ -313,6 +455,7 @@ def render_full_report_html(con: sqlite3.Connection, run_id: int, analysis: dict
     headlines = digest_headlines(analysis)
     checks = digest_checks(analysis)
     canonical_html = markdown_to_html(canonical_markdown)
+    pair_cards, pair_image_css, pair_stats = compared_pair_cards_html(con, run_id, analysis)
     md_hash = hashlib.sha256(canonical_markdown.encode('utf-8')).hexdigest()
     report_date = datetime.now(timezone.utc).date().isoformat()
     home = homepage_fact_rows(analysis)
@@ -323,9 +466,11 @@ def render_full_report_html(con: sqlite3.Connection, run_id: int, analysis: dict
         'outside_range_gaps': len([x for x in analysis.get('gaps_confirmed', []) if x.get('range_scope') == 'outside_our_range']),
         'possible_gaps': len(analysis.get('gaps_possible', [])), 'needs_checking': len(analysis.get('needs_checking', [])),
     }
-    facts_json = json.dumps({'run_id': run_id, 'markdown_sha256': md_hash, 'counts': counts, 'thumbnail_jpeg_bytes': image_bytes}, sort_keys=True).replace('</', '<\\/')
+    facts_json = json.dumps({'run_id': run_id, 'markdown_sha256': md_hash, 'counts': counts, 'thumbnail_jpeg_bytes': image_bytes, 'compared_pair_cards': pair_stats}, sort_keys=True).replace('</', '<\\/')
     return f'''<!doctype html><html><head><meta charset="utf-8"><title>Weekly competitive report — run {run_id}</title><style>
 body{{font-family:Arial,sans-serif;margin:28px;color:#1d2939;line-height:1.38}}h1{{font-size:25px;margin-bottom:3px}}h2{{font-size:21px;margin:20px 0 7px}}h3{{font-size:17px;margin:16px 0 6px}}h4{{font-size:15px}}.meta,.note{{color:#667085;font-size:12px}}.warn{{border-left:4px solid #f79009;background:#fffaeb;padding:9px;margin:10px 0}}.cards{{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}}.card{{border:1px solid #d0d5dd;border-radius:8px;padding:9px;background:#f9fafb;font-size:11px}}.card b{{font-size:20px}}.panel{{border:1px solid #d0d5dd;border-radius:9px;padding:13px;margin-top:13px;overflow-x:auto}}table{{border-collapse:collapse;width:100%;font-size:12px;margin:9px 0}}th,td{{border-bottom:1px solid #eaecf0;padding:5px;text-align:left;vertical-align:top}}th{{background:#f2f4f7}}.num{{text-align:right}}.home{{display:grid;grid-template-columns:1.35fr .8fr;gap:14px}}.homeimg{{width:100%;border:1px solid #d0d5dd;border-radius:6px}}svg{{width:100%;height:auto}}.zero{{stroke:#98a2b3}}.dearer{{fill:#d92d20}}.cheaper{{fill:#079455}}.matched{{fill:#079455}}.nomatch{{fill:#f79009}}.notcompared{{fill:#98a2b3}}.promo{{fill:#175cd3}}.tick,.value,.axis{{font-size:10.5px;fill:#344054}}a{{color:#175cd3}}li{{margin:3px 0}}details{{margin:10px 0}}summary{{cursor:pointer;font-weight:700}}.table-collapse>summary,.method-detail>summary{{color:#175cd3}}.legend span{{display:inline-block;margin-right:14px;font-size:12px}}.sw{{width:11px;height:11px;border-radius:2px;vertical-align:-1px}}
+.pair-list{{display:grid;gap:13px}}.pair-grid{{display:grid;grid-template-columns:1fr 150px 1fr;gap:10px;align-items:stretch}}.product-link-card{{display:grid;grid-template-columns:76px 1fr;gap:10px;border:1px solid #d0d5dd;border-radius:9px;padding:9px;text-decoration:none;color:#1d2939;background:#fff;min-height:112px}}.product-link-card:hover{{border-color:#175cd3;box-shadow:0 1px 3px rgba(16,24,40,.12)}}.pair-thumb{{width:72px;height:72px;border-radius:7px;border:1px solid #eaecf0;background-color:#f8fafc;background-size:contain;background-repeat:no-repeat;background-position:center;display:flex;align-items:center;justify-content:center;color:#98a2b3;font-size:10px;text-align:center;align-self:start}}.pair-thumb-empty{{background:repeating-linear-gradient(45deg,#f8fafc,#f8fafc 6px,#f2f4f7 6px,#f2f4f7 12px)}}.pair-copy{{display:flex;flex-direction:column;min-width:0}}.retailer-badge{{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}}.om-badge{{color:#b54708}}.ws-badge{{color:#175cd3}}.pair-product{{font-weight:700;font-size:13px;line-height:1.25;margin:2px 0}}.pair-desc{{font-size:11px;color:#475467;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:27px}}.pair-price{{font-size:12px;font-weight:800;margin-top:4px}}.pair-url{{font-size:10px;color:#667085;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}.pair-meta{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center}}.pair-gap{{font-size:13px;font-weight:800}}.pair-status{{font-size:10px;font-weight:800;border-radius:999px;padding:3px 8px}}.status-accepted{{background:#ecfdf3;color:#067647}}.status-needs{{background:#fffaeb;color:#b54708}}@media(max-width:760px){{.pair-grid{{grid-template-columns:1fr}}.pair-meta{{order:2}}.product-link-card:first-child{{order:1}}.product-link-card:last-child{{order:3}}}}
+{pair_image_css}
 </style></head><body>
 <h1>Weekly competitive report — OfficeMax vs Warehouse Stationery</h1>
 <div class="meta">Run {run_id} · capture date {esc(analysis.get('run_date_nz'))} · report date {report_date} · week of {esc(analysis.get('week_of'))} · canonical markdown checksum {md_hash[:12]}</div>
@@ -336,6 +481,7 @@ body{{font-family:Arial,sans-serif;margin:28px;color:#1d2939;line-height:1.38}}h
 <section class="panel"><h2>Price gap by product</h2>{price_gap_chart(gaps)}</section>
 <section class="panel"><h2>Campaign coverage</h2><div class="legend"><span><span class="sw" style="background:#079455"></span> WS match found</span><span><span class="sw" style="background:#f79009"></span> compared — no WS match</span><span><span class="sw" style="background:#98a2b3"></span> captured — not compared</span></div>{campaign_chart(rows)}</section>
 <section class="panel"><h2>Promotion type mix</h2>{promo_mix_chart(pushes)}<p class="note">SAVE 20% and SAVE 30% labels are card-level evidence: the saved run-46 Raid product cards carry Save20/Save25/Save30 ribbon assets in their <code>data-src</code> attributes.</p></section>
+<section class="panel"><h2>Compared product pairs</h2><p class="note">Accepted and needs-checking pairs are shown as link-preview cards. Images are SKU-cached local copies when the normal live job has downloaded them; otherwise a deterministic placeholder is shown. No image hotlinks are used. Image download attempts in this run: {pair_stats['image_requests_this_run']}.</p>{pair_cards}</section>
 <section class="panel"><h2>Accepted price comparisons — shelf and unit prices</h2><p class="note">Shelf prices are shown as inc GST. Unit prices use explicit units. Shelf gaps are informational when pack sizes differ; direction and comparison gap use the validated like-for-like basis.</p>{price_comparison_table(analysis)}</section>
 <section class="panel"><h2>Range gaps — counts</h2><p>Confirmed range gaps total <strong>{counts['confirmed_range_gaps']}</strong>: {counts['in_scope_confirmed_gaps']} in scope plus {counts['outside_range_gaps']} outside the WS range. Possible gaps: {counts['possible_gaps']}. Every row is included in the canonical detail below.</p></section>
 <h2>Full canonical detail</h2><p class="note">The sections below render every row and the method/evidence appendix from the Reviewer-checked <code>weekly_brief.md</code>. Long tables are collapsed but complete.</p>

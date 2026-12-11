@@ -12,6 +12,7 @@ from .brands import brand_segment, is_house_brand
 from .db import insert_product_match
 from .product_types import core_product_type, same_core_product_type
 from .ontology import compare_products, refresh_product_category_assignments
+from .review_memory import latest_review_decisions, normalize_sku, product_sku
 
 
 def norm_text(value: str | None) -> str:
@@ -601,6 +602,89 @@ def prefer_explicit_material_alternative(
     return alternative, alternative_comparison, True
 
 
+def row_has_sku(row: sqlite3.Row, sku: str) -> bool:
+    wanted = normalize_sku(sku)
+    return bool(wanted) and product_sku(row) == wanted
+
+
+def find_ws_row_by_sku(con: sqlite3.Connection, ws_retailer_id: int, sku: str, current_rows: list[sqlite3.Row]) -> sqlite3.Row | None:
+    for row in current_rows:
+        if row_has_sku(row, sku):
+            return row
+    wanted = normalize_sku(sku)
+    if not wanted:
+        return None
+    rows = con.execute(
+        """
+        SELECT * FROM products
+        WHERE retailer_id=? AND (upper(COALESCE(sku,''))=? OR upper(COALESCE(product_code,''))=? OR product_url LIKE ?)
+        ORDER BY CASE source WHEN 'manual_csv' THEN 0 WHEN 'jsonld' THEN 1 ELSE 2 END, id DESC
+        """,
+        (ws_retailer_id, wanted, wanted, '%/' + wanted + '.html'),
+    ).fetchall()
+    if rows:
+        return rows[0]
+    return None
+
+
+def review_memory_names_stale(review: sqlite3.Row, comp: sqlite3.Row, ws_row: sqlite3.Row) -> bool:
+    reviewed_comp_type = core_product_type(review['competitor_product_name'])
+    current_comp_type = core_product_type(comp['name'])
+    reviewed_ws_type = core_product_type(review['ws_product_name'])
+    current_ws_type = core_product_type(ws_row['name'])
+    return bool(
+        (reviewed_comp_type and current_comp_type and reviewed_comp_type != current_comp_type)
+        or (reviewed_ws_type and current_ws_type and reviewed_ws_type != current_ws_type)
+    )
+
+
+def insert_review_memory_match(
+    con: sqlite3.Connection,
+    run_id: int,
+    comp: sqlite3.Row,
+    ws_row: sqlite3.Row,
+    review: sqlite3.Row,
+) -> tuple[str, dict[str, Any]]:
+    details = match_details(comp, ws_row, 'equivalent')
+    confidence = name_similarity(comp['name'], ws_row['name'], comp['brand'], ws_row['brand'])
+    status = 'auto_matched'
+    stale_note = ''
+    if review_memory_names_stale(review, comp, ws_row):
+        status = 'manual_review'
+        stale_note = '; stored product names no longer have the same product type, so the old decision requires fresh review'
+    no_price = ws_row['source'] == 'search' and ws_row['price'] is None
+    if no_price:
+        status = 'manual_review'
+    evidence = (
+        f"Persistent human review override: review_id={review['id']} decision=accepted reviewer={review['reviewer']} "
+        f"date={review['review_date']} reason={review['reason']}; exact SKU pair "
+        f"{review['competitor_sku']}↔{review['ws_sku']}; algorithmic name similarity {confidence:.3f} is contextual only; "
+        f"match_type=equivalent{stale_note}"
+    )
+    if no_price:
+        evidence += '; search result had no price, forced manual review'
+    evidence += '; ' + price_evidence(details)
+    insert_product_match(con, run_id, int(comp['id']), int(ws_row['id']), 'name', confidence, status, evidence, details)
+    return status, details
+
+
+def insert_review_memory_missing_ws(
+    con: sqlite3.Connection,
+    run_id: int,
+    comp: sqlite3.Row,
+    review: sqlite3.Row,
+) -> dict[str, Any]:
+    details = match_details(comp, None, 'equivalent')
+    evidence = (
+        f"Persistent human review override could not resolve the approved WS SKU: review_id={review['id']} "
+        f"decision=accepted reviewer={review['reviewer']} date={review['review_date']} reason={review['reason']}; "
+        f"exact SKU pair {review['competitor_sku']}↔{review['ws_sku']}; manual review required rather than substituting another candidate; "
+        f"match_type=equivalent; {price_evidence(details)}"
+    )
+    insert_product_match(con, run_id, int(comp['id']), None, 'name', 0.0, 'manual_review', evidence, details)
+    return details
+
+
 def run_matching(
     con: sqlite3.Connection,
     run_id: int,
@@ -628,6 +712,8 @@ def run_matching(
     rows_by_id = {int(row['id']): row for row in ws_rows}
     catalog_names = list(dict.fromkeys([row['name'] for row in competitors] + [row['name'] for row in ws_rows]))
     ontology_assignment_count = refresh_product_category_assignments(con, list(competitors) + list(ws_rows), catalog_names)
+    retailer_key_row = con.execute('SELECT key FROM retailers WHERE id=?', (competitor_retailer_id,)).fetchone()
+    competitor_retailer_key = retailer_key_row['key'] if retailer_key_row else str(competitor_retailer_id)
     summary: dict[str, Any] = {
         'competitor_products': len(competitors), 'ws_products': len(all_ws_rows),
         'ws_products_after_dedupe': len(ws_rows), 'inserted': 0, 'auto_matched': 0,
@@ -636,6 +722,25 @@ def run_matching(
         'ontology_assignments': ontology_assignment_count, 'ontology_rejected': 0, 'ontology_alternatives': 0,
     }
     for comp in competitors:
+        comp_sku = product_sku(comp)
+        review_decisions = latest_review_decisions(con, competitor_retailer_key, comp_sku) if comp_sku else {}
+        accepted_reviews = [row for row in review_decisions.values() if row['decision'] == 'accepted']
+        if accepted_reviews:
+            accepted_review = sorted(accepted_reviews, key=lambda row: int(row['id']), reverse=True)[0]
+            reviewed_ws_row = find_ws_row_by_sku(con, ws_retailer_id, accepted_review['ws_sku'], ws_rows)
+            if reviewed_ws_row is not None:
+                status, details = insert_review_memory_match(con, run_id, comp, reviewed_ws_row, accepted_review)
+                summary['inserted'] += 1
+                summary[status] += 1
+                summary['equivalent'] += 1
+                summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
+                continue
+            details = insert_review_memory_missing_ws(con, run_id, comp, accepted_review)
+            summary['inserted'] += 1
+            summary['manual_review'] += 1
+            summary['equivalent'] += 1
+            summary['house_brand_segment'] += 1 if details['brand_segment'] == 'house_brand' else 0
+            continue
         if not ws_rows:
             insert_no_source_match(con, run_id, comp)
             summary['inserted'] += 1
@@ -685,6 +790,16 @@ def run_matching(
         else:
             pool = ws_rows
             scored = best_candidate_matches(comp, pool)
+        rejected_skus = {sku for sku, row in review_decisions.items() if row['decision'] == 'rejected'}
+        rejected_candidate_count = 0
+        if rejected_skus:
+            rejected_candidate_count = sum(1 for row in pool if product_sku(row) in rejected_skus)
+            pool = [row for row in pool if product_sku(row) not in rejected_skus]
+            scored = [(row, score) for row, score in scored if product_sku(row) not in rejected_skus]
+        review_rejection_note = (
+            f'; {rejected_candidate_count} candidate(s) excluded by persistent rejected review'
+            if rejected_candidate_count else ''
+        )
         rule = rule_evaluation(comp, best_name_matches(comp, pool), auto_threshold, review_threshold, close_delta)
 
         if not use_llm_judge:
@@ -776,7 +891,7 @@ def run_matching(
                 summary['format_rejected'] += 1
                 summary['equivalent'] += 1
             else:
-                insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WSL candidates were available for the LLM judge')
+                insert_llm_no_candidate(con, run_id, comp, rule, 'No search-derived WSL candidates were available for the LLM judge' + review_rejection_note)
                 summary['inserted'] += 1
                 summary['no_match'] += 1
                 summary['equivalent'] += 1

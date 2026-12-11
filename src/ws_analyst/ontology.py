@@ -11,6 +11,8 @@ from .db import utc_now
 from .product_types import core_product_type
 
 ONTOLOGY_V0 = 'ontology_v0'
+ONTOLOGY_V1 = 'ontology_v1'
+ACTIVE_ONTOLOGY_VERSION = ONTOLOGY_V1
 TUNING_SAMPLE_IDS = ['MT01', 'MT03', 'MT04', 'MT07', 'MT08', 'MT09', 'MT14', 'MT15', 'MT16', 'MT17', 'MT19', 'MT20', 'MT23']
 HELD_OUT_SAMPLE_IDS = ['MT02', 'MT05', 'MT06', 'MT10', 'MT11', 'MT12', 'MT13', 'MT18', 'MT21', 'MT22', 'MT24', 'MT25']
 
@@ -87,7 +89,22 @@ ONTOLOGY_CATEGORIES: dict[str, OntologyCategorySpec] = {
             OntologyAttributeSpec(name='colour_scheme', allowed_values=['white', 'pastel', 'bright_assorted', 'assorted_unspecified', 'named_colour'], comparison_rule='set_exact'),
         ],
     ),
+    'wall_planner': OntologyCategorySpec(
+        name='wall_planner',
+        path='office_supplies/planners/wall_planner',
+        attributes=[
+            OntologyAttributeSpec(name='planner_type', allowed_values=['year', 'weekly', 'monthly', 'daily'], comparison_rule='exact_required'),
+            OntologyAttributeSpec(name='year', allowed_values=['integer'], comparison_rule='exact_required'),
+            OntologyAttributeSpec(name='width_mm', allowed_values=['numeric'], comparison_rule='dimension_near_2pct'),
+            OntologyAttributeSpec(name='height_mm', allowed_values=['numeric'], comparison_rule='dimension_near_2pct'),
+            OntologyAttributeSpec(name='lamination', allowed_values=['laminated', 'unlaminated'], comparison_rule='exact_if_known'),
+            OntologyAttributeSpec(name='sidedness', allowed_values=['double_sided', 'single_sided'], comparison_rule='exact_if_known'),
+            OntologyAttributeSpec(name='design_variant', allowed_values=['plain', 'flowers', 'leaves', 'other_print'], comparison_rule='reviewable_if_known'),
+        ],
+    ),
 }
+
+ONTOLOGY_V0_CATEGORY_NAMES = {'whiteboard', 'memo_cube', 'packaging_tape', 'coloured_cardstock'}
 
 CATEGORY_BY_CORE_TYPE = {
     'whiteboard': 'whiteboard',
@@ -99,6 +116,13 @@ CATEGORY_BY_CORE_TYPE = {
 
 def ontology_category_for_name(name: str | None) -> str | None:
     core = core_product_type(name)
+    if core == 'year planner':
+        text = _text(name)
+        if re.search(r'\b(?:weekly|monthly|daily)\b', text):
+            return None
+        if re.search(r'\b(?:wall|year)\s+planner\b', text) or re.search(r'\b20\d{2}\b', text):
+            return 'wall_planner'
+        return None
     return CATEGORY_BY_CORE_TYPE.get(core or '')
 
 
@@ -237,6 +261,33 @@ def _base_attributes(name: str | None) -> ProductClassification:
         if colour:
             attrs['colour_scheme'] = colour
 
+    elif category == 'wall_planner':
+        if re.search(r'\bweekly\b', text):
+            attrs['planner_type'] = 'weekly'
+        elif re.search(r'\bmonthly\b', text):
+            attrs['planner_type'] = 'monthly'
+        elif re.search(r'\bdaily\b', text):
+            attrs['planner_type'] = 'daily'
+        elif re.search(r'\byear\b|\b20\d{2}\b', text):
+            attrs['planner_type'] = 'year'
+        year = re.search(r'\b(20\d{2})\b', text)
+        if year:
+            attrs['year'] = int(year.group(1))
+        if 'unlaminated' in text:
+            attrs['lamination'] = 'unlaminated'
+        elif 'laminated' in text:
+            attrs['lamination'] = 'laminated'
+        if re.search(r'\bdouble[-\s]sided\b', text):
+            attrs['sidedness'] = 'double_sided'
+        elif re.search(r'\bsingle[-\s]sided\b', text):
+            attrs['sidedness'] = 'single_sided'
+        if 'flowers' in text:
+            attrs['design_variant'] = 'flowers'
+        elif 'leaves' in text:
+            attrs['design_variant'] = 'leaves'
+        elif re.search(r'\bplain\b', text):
+            attrs['design_variant'] = 'plain'
+
     return ProductClassification(category=category, attributes=attrs, evidence='deterministic_name_parse')
 
 
@@ -339,6 +390,32 @@ def compare_products(
         if left is not None and right is not None and left != right:
             result.notes.append(f'pack_count differs: {left} vs {right}; compare unit price')
 
+    elif comp.category == 'wall_planner':
+        for key in ('planner_type', 'year', 'lamination', 'sidedness'):
+            left, right = comp.attributes.get(key), cand.attributes.get(key)
+            if left is not None and right is not None and left != right:
+                incompatible(f'{key} differs: {left} vs {right}')
+            elif left is not None and right is None:
+                result.unknowns.append(key)
+        close = dimensions_close(
+            (comp.attributes.get('width_mm'), comp.attributes.get('height_mm')) if comp.attributes.get('width_mm') else None,
+            (cand.attributes.get('width_mm'), cand.attributes.get('height_mm')) if cand.attributes.get('width_mm') else None,
+            tolerance=0.02,
+        )
+        if close is False:
+            incompatible(
+                f"wall-planner dimensions differ by more than 2%: {comp.attributes.get('width_mm')}x{comp.attributes.get('height_mm')}mm vs "
+                f"{cand.attributes.get('width_mm')}x{cand.attributes.get('height_mm')}mm"
+            )
+        elif close is None:
+            result.unknowns.append('dimensions')
+        left, right = comp.attributes.get('design_variant'), cand.attributes.get('design_variant')
+        if left and right and left != right:
+            result.status = 'alternative'
+            result.reasons.append(f'design_variant differs: {left} vs {right}')
+        elif right and not left:
+            result.unknowns.append('design_variant')
+
     elif comp.category == 'coloured_cardstock':
         for key in ('paper_size', 'gsm', 'colour_scheme'):
             left, right = comp.attributes.get(key), cand.attributes.get(key)
@@ -357,34 +434,49 @@ def compare_products(
 
 
 def seed_ontology_v0(con: sqlite3.Connection) -> None:
+    """Seed frozen v0 and the active additive v1 ontology.
+
+    v0 remains queryable for reproducibility. v1 adds wall planners and is used
+    for new deterministic product-category assignments.
+    """
     now = utc_now()
     con.execute(
         "INSERT OR IGNORE INTO ontology_versions(version, parent_version, status, created_at, approved_by, notes) VALUES (?, NULL, 'active', ?, 'human', 'hand-seeded v0')",
         (ONTOLOGY_V0, now),
     )
-    version_id = int(con.execute('SELECT id FROM ontology_versions WHERE version=?', (ONTOLOGY_V0,)).fetchone()[0])
-    for category in ONTOLOGY_CATEGORIES.values():
-        con.execute(
-            "INSERT OR IGNORE INTO ontology_categories(version_id, parent_id, name, path, status) VALUES (?, NULL, ?, ?, 'active')",
-            (version_id, category.name, category.path),
-        )
-        category_id = int(con.execute(
-            'SELECT id FROM ontology_categories WHERE version_id=? AND name=?', (version_id, category.name)
-        ).fetchone()[0])
-        for attribute in category.attributes:
+    con.execute(
+        "INSERT OR IGNORE INTO ontology_versions(version, parent_version, status, created_at, approved_by, notes) VALUES (?, ?, 'active', ?, 'human', 'adds wall-planner ±2% dimension rule')",
+        (ONTOLOGY_V1, ONTOLOGY_V0, now),
+    )
+    for version, names in (
+        (ONTOLOGY_V0, ONTOLOGY_V0_CATEGORY_NAMES),
+        (ONTOLOGY_V1, set(ONTOLOGY_CATEGORIES)),
+    ):
+        version_id = int(con.execute('SELECT id FROM ontology_versions WHERE version=?', (version,)).fetchone()[0])
+        for category in ONTOLOGY_CATEGORIES.values():
+            if category.name not in names:
+                continue
             con.execute(
-                """
-                INSERT OR IGNORE INTO ontology_attributes(version_id, category_id, name, allowed_values_json, comparison_rule, status)
-                VALUES (?, ?, ?, ?, ?, 'active')
-                """,
-                (version_id, category_id, attribute.name, json.dumps(attribute.allowed_values), attribute.comparison_rule),
+                "INSERT OR IGNORE INTO ontology_categories(version_id, parent_id, name, path, status) VALUES (?, NULL, ?, ?, 'active')",
+                (version_id, category.name, category.path),
             )
+            category_id = int(con.execute(
+                'SELECT id FROM ontology_categories WHERE version_id=? AND name=?', (version_id, category.name)
+            ).fetchone()[0])
+            for attribute in category.attributes:
+                con.execute(
+                    """
+                    INSERT OR IGNORE INTO ontology_attributes(version_id, category_id, name, allowed_values_json, comparison_rule, status)
+                    VALUES (?, ?, ?, ?, ?, 'active')
+                    """,
+                    (version_id, category_id, attribute.name, json.dumps(attribute.allowed_values), attribute.comparison_rule),
+                )
     con.commit()
 
 
 def refresh_product_category_assignments(con: sqlite3.Connection, rows: list[sqlite3.Row], catalog_names: list[str]) -> int:
     seed_ontology_v0(con)
-    version_id = int(con.execute('SELECT id FROM ontology_versions WHERE version=?', (ONTOLOGY_V0,)).fetchone()[0])
+    version_id = int(con.execute('SELECT id FROM ontology_versions WHERE version=?', (ACTIVE_ONTOLOGY_VERSION,)).fetchone()[0])
     category_ids = {
         row['name']: int(row['id'])
         for row in con.execute('SELECT id,name FROM ontology_categories WHERE version_id=?', (version_id,))

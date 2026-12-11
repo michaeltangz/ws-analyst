@@ -1,3 +1,4 @@
+import csv
 import json
 import sys
 import tempfile
@@ -28,7 +29,12 @@ class OntologyTests(unittest.TestCase):
         try:
             con = connect(Path(tmp.name)); init_db(con)
             seed_ontology_v0(con)
-            self.assertEqual(con.execute('select count(*) from ontology_categories').fetchone()[0], 4)
+            self.assertEqual(con.execute(
+                "select count(*) from ontology_categories c join ontology_versions v on v.id=c.version_id where v.version='ontology_v0'"
+            ).fetchone()[0], 4)
+            self.assertEqual(con.execute(
+                "select count(*) from ontology_categories c join ontology_versions v on v.id=c.version_id where v.version='ontology_v1'"
+            ).fetchone()[0], 5)
             rows = con.execute(
                 """
                 select c.name,a.name,a.comparison_rule from ontology_attributes a
@@ -155,6 +161,46 @@ class OntologyTests(unittest.TestCase):
             con.close()
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+    def test_wall_planner_mt14_size_rule_is_tuning_only_validation(self):
+        comp = 'OfficeMax Dated Year Planner Double Sided Laminated 990x700mm 2027'
+        close = compare_products(comp, 'ws 2027 wall planner 1000x700mm')
+        self.assertEqual(close.category, 'wall_planner')
+        self.assertEqual(close.status, 'compatible')
+        self.assertEqual(close.reasons, [])
+        self.assertIn('lamination', close.unknowns)
+        wrong_large = compare_products(comp, 'ws 2027 wall planner laminated 700x500mm leaves')
+        self.assertEqual(wrong_large.status, 'incompatible')
+        self.assertTrue(any('more than 2%' in reason for reason in wrong_large.reasons))
+        wrong_small = compare_products(comp, 'ws 2027 wall planner 420x297mm')
+        self.assertEqual(wrong_small.status, 'incompatible')
+
+    def test_wall_planner_two_percent_boundary(self):
+        comp = 'OfficeMax Dated Year Planner 990x700mm 2027'
+        self.assertNotEqual(
+            compare_products(comp, 'ws 2027 wall planner 1009x714mm').status,
+            'incompatible',
+        )
+        self.assertEqual(
+            compare_products(comp, 'ws 2027 wall planner 1011x715mm').status,
+            'incompatible',
+        )
+
+    def test_frozen_heldout_set_has_no_wall_planner_evidence(self):
+        with open(Path(__file__).parents[1] / 'data' / 'manual' / 'matcher_truth_labelling_sample.csv', encoding='utf-8', newline='') as fh:
+            rows = list(csv.DictReader(fh))
+        held_out = {'MT02', 'MT05', 'MT06', 'MT10', 'MT11', 'MT12', 'MT13', 'MT18', 'MT21', 'MT22', 'MT24', 'MT25'}
+        planner_rows = []
+        for row in rows:
+            if row['sample_id'] not in held_out:
+                continue
+            text = ' '.join(
+                [row['competitor_product'], row['label_correct_ws_product_name']]
+                + [row.get(f'cand{i}_name', '') for i in range(1, 6)]
+            ).lower()
+            if 'planner' in text:
+                planner_rows.append(row['sample_id'])
+        self.assertEqual(planner_rows, [])
 
     def run_whiteboard_case(self, candidates, payload, comp_name='OfficeMax Acrylic Whiteboard Magnetic 900 x 600mm'):
         tmp, con, ids, comp_id, ws_ids, config, env, run_id = self.setup_match(

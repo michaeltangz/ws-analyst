@@ -77,6 +77,27 @@ class FullReportTests(unittest.TestCase):
         self.assertIn('$5.62 inc GST', section)
         self.assertIn('$6.49 inc GST', section)
 
+    def test_compared_pairs_render_as_link_preview_cards_with_placeholders(self):
+        section = self.html.split('Compared product pairs', 1)[1].split('Accepted price comparisons', 1)[0]
+        self.assertEqual(section.count('<div class="pair-grid">'), 27)
+        self.assertEqual(section.count('class="product-link-card"'), 54)
+        self.assertEqual(section.count('pair-thumb-empty'), 54)
+        self.assertIn('retailer-badge om-badge', section)
+        self.assertIn('retailer-badge ws-badge', section)
+        self.assertIn('Accepted comparison', section)
+        self.assertIn('Needs checking', section)
+        self.assertIn('officemax.co.nz/…/', section)
+        self.assertIn('warehousestationery.co.nz/…/', section)
+        self.assertNotRegex(section, r'background-image:url\(["\']?https?://')
+        facts_json = self.html.split('<script type="application/json" id="facts">', 1)[1].split('</script>', 1)[0]
+        card_facts = json.loads(facts_json)['compared_pair_cards']
+        self.assertEqual(card_facts['pairs'], 27)
+        self.assertEqual(card_facts['placeholder_thumbnails'], 54)
+        self.assertEqual(card_facts['cached_thumbnails'], 0)
+        self.assertEqual(card_facts['image_requests_this_run'], 0)
+        self.assertIn('Image download attempts in this run: 0', section)
+        self.assertLess(len(self.html.encode('utf-8')), 1_000_000)
+
     def test_homepage_split_legend_range_count_and_legible_thumbnail(self):
         self.assertIn('<h3>Homepage hero</h3>', self.html)
         self.assertIn('<h3>Homepage tiles</h3>', self.html)

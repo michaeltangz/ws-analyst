@@ -99,6 +99,11 @@ def init_db(con: sqlite3.Connection) -> None:
     con.commit()
     init_milestone3_schema(con)
     init_search_schema(con)
+    from .review_memory import init_review_schema, seed_match_reviews
+    init_review_schema(con)
+    seed_match_reviews(con)
+    from .product_images import init_product_image_schema
+    init_product_image_schema(con)
     init_ontology_schema(con)
     from .ontology import seed_ontology_v0
     seed_ontology_v0(con)

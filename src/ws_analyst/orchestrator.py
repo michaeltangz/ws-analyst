@@ -13,6 +13,7 @@ import logfire
 
 from .agent_contracts import WeeklyRunResult
 from .analysis import analyze, generate_writer_prose, review_brief, write_validated_brief
+from .product_images import warm_compared_pair_image_cache
 from .agent_runtime import configure_monitoring, write_json_artifact
 from .collector import collect_retailer_pages, collection_urls
 from .config import DATA_DIR, DB_PATH, ensure_data_dirs, load_config, load_environment
@@ -137,6 +138,14 @@ def run_dev_replay(run_id: int = 18, step_key: str = 'dev_replay', mode_label: s
         details['invariant_errors'] = errors
         if errors:
             raise RuntimeError('run 18 replay invariants failed: ' + '; '.join(errors))
+
+        if mode_label != 'dev_replay':
+            # In live scheduled/manual runs, warm the SKU-keyed image cache for exactly
+            # the accepted and needs-checking pairs. Cache rows are never re-requested;
+            # products without saved JSON-LD image URLs remain placeholders.
+            details['product_image_cache'] = warm_compared_pair_image_cache(
+                con, run_id, analysis, DATA_DIR, load_config(),
+            )
 
         # Initial Writer round, then at most one reviewer-triggered Writer retry.
         for review_round in (1, 2):
